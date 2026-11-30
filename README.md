@@ -8,26 +8,25 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.3 Style Lab (portrait, true 3D)
+## Current build: v0.4 Cozy Lab (portrait)
 
-The APK opens a **Style Lab** diorama that sets the art direction. The scene is now real 3D,
-rendered at low resolution with pixel-art toon shading (banded light, hard pixel shadows,
-coloured outlines), so it looks hand-pixelled from any angle.
+The APK opens a **Cozy Lab** diorama that sets the new art direction: soft, painterly 3D in the
+spirit of cozy builders. Smooth rounded shapes, warm golden light with soft shadows, lush
+swaying grass and flowers, a sea that runs to the horizon under a real sky, no pixel jitter.
 
-- **View slider (right edge):** drag smoothly from **top-down 3/4** (best for building) through
-  **isometric** to a **low angle**.
-- **TIME:** Day, Sunset, Night, Dawn, or Cycle. The sun really moves, so shadows swing and stretch;
-  at night gas lamps, portholes and the lighthouse beam light the island.
-- **SKY:** Clear, Rain, Fog, or Storm. Rain darkens and wets the ground, forms puddles with
-  ripples, and splashes on grass, sand, belts and roofs.
-- **Build dock (bottom):** round brass category buttons. Tap one, or swipe up on it, and a drawer
-  slides up with live 3D models of what you can build. Tap outside to close it.
-- Drag to look around and pinch to change the pixel zoom.
+**Camera:** drag to pan (it glides), **two-finger twist to rotate** smoothly all the way around,
+**pinch to zoom** smoothly, and the slim slider on the right **only tilts** (top-down to low).
 
-**Locked style choices:** fine-detail pixel art, bright tropical palette, steampunk brass/copper/teal
-machines (gears, pipes, gauges, valves, pump-jacks, flywheels, steam), coloured outlines, cozy and
-hopeful tone (Stardew / Eastward / Ghibli seaside), a drone buddy, a day/night cycle, weather,
-gentle tides, wildlife, and a portrait brass-and-pixel UI.
+**Floating controls:** goal card top-left; time (Morning, Noon, Sunset, Night, Cycle) and sky
+(Clear, Rain, Mist, Storm) buttons top-right; five round category buttons at the bottom.
+Tap one, or swipe up on it, to float up a row of cards with spinning 3D previews. Tap outside to close.
+
+**Build feel demo:** tap a card, drag the glowing ghost where you want it, lift your finger, and the
+building pops up with a bounce and a puff of dust.
+
+**Style choices so far:** cozy and hopeful; wood, stone, plaster and shingle cottages and workshops
+with brass/copper machinery and gentle steam; drone buddy; day/night with lamp-lit nights;
+weather; gentle tides; wildlife (crabs, butterflies, gulls, jumping fish, fireflies).
 
 The v0.1 landscape factory prototype is still in the repo (`main.tscn`) and runs in CI as the simulation self-test.
 
@@ -89,6 +88,9 @@ src/building.gd               machine logic + animation
 src/terrain_layer.gd          terrain + animated water shader
 src/belt_layer.gd             belts and items
 src/overlay.gd                ghosts, selection, seagulls
+lab4.tscn, src/v4/            v0.4 Cozy Lab: soft shaders (shaders4.gd), rounded-mesh kit (kit.gd),
+                              cozy props (props4.gd), island/sea/grass (world4.gd), scene + UI (lab4.gd)
+assets/fonts/Fredoka-*        Fredoka (SIL Open Font License, see OFL-Fredoka.txt)
 lab3d.tscn, src/v3/           v0.3 3D Style Lab: pixel toon shaders (shaders.gd), terraced island +
                               sea (terrain3d.gd), steampunk props (props3d.gd), UI bits (ui3.gd)
 lab.tscn, src/lab/            v0.2 2D Style Lab (kept for reference; UI skin skin.gd still used)

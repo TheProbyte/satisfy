@@ -1,0 +1,1392 @@
+extends Node
+## Tidewater Cozy Lab (v0.4): soft, painterly 3D island. Smooth camera
+## (drag to pan, two-finger twist to rotate, pinch to zoom, slider to tilt),
+## sun and sky through the day, gentle weather, and a drag-and-pop build demo.
+
+const SH = preload("res://src/v4/shaders4.gd")
+const W4 = preload("res://src/v4/world4.gd")
+const P4 = preload("res://src/v4/props4.gd")
+const Kit = preload("res://src/v4/kit.gd")
+
+const N := 24
+const PAD := Rect2i(4, 4, 13, 10)
+const TIMES := [["Morning", 0.31], ["Noon", 0.47], ["Sunset", 0.775], ["Night", 0.0], ["Cycle", -1.0]]
+const WEATHERS := ["Clear", "Rain", "Mist", "Storm"]
+
+var elev := PackedFloat32Array()
+var heights: Image
+var sample: Callable
+var pad_y := 0.0
+
+# scene
+var world: Node3D
+var cam: Camera3D
+var sun: DirectionalLight3D
+var env: Environment
+var sky_mat: ProceduralSkyMaterial
+var water_node: MeshInstance3D
+var water_mat: ShaderMaterial
+var ground_mat: ShaderMaterial
+
+# content
+var anims := []
+var lights := []
+var emitters := []
+var puffs := []
+var puff_tex: Texture2D
+var chains := []
+var item_meshes := {}
+var drone: Dictionary
+var crabs := []
+var butterflies := []
+var gulls := []
+var fish := []
+var fireflies := []
+var raindrops: MultiMeshInstance3D
+var blocked := {}
+
+# camera rig (current values glide toward targets)
+var target := Vector3(10.4, 0.2, 9.4)
+var yaw := deg_to_rad(28.0)
+var dist := 30.0
+var view := 0.7               # slider: 1 = top-down, 0 = low
+var cur_target := target
+var cur_yaw := yaw
+var cur_dist := dist
+var cur_pitch := 0.0
+var pan_vel := Vector3.ZERO
+
+# state
+var t := 0.0
+var tod := 0.33
+var time_i := 0
+var weather_i := 0
+var night := 0.0
+var rain := 0.0
+var mist := 0.0
+var water := 0.46
+var _args := {}
+
+# input
+var touches := {}
+var moved := {}
+var two_prev := []
+
+# building demo
+var placing := ""
+var ghost: Node3D
+var ghost_cell := Vector2i(-1, -1)
+
+# ui
+var ui: Control
+var font_m: Font
+var font_b: Font
+var slider: VSlider
+var time_btn: Button
+var sky_btn: Button
+var dock_buttons := {}
+var drawer: Control
+var drawer_row: HBoxContainer
+var drawer_open := ""
+var drawer_tween: Tween
+var thumbs := []
+var toast: Label
+var toast_t := 0.0
+var place_bar: Control
+
+
+func _ready() -> void:
+	for a in OS.get_cmdline_user_args():
+		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
+		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	_make_map()
+	_build_scene()
+	_place_content()
+	_build_ui()
+	if _args.has("view"):
+		view = float(_args["view"])
+		slider.set_value_no_signal(view)
+	if _args.has("yaw"):
+		yaw = deg_to_rad(float(_args["yaw"]))
+	if _args.has("dist"):
+		dist = float(_args["dist"])
+	if _args.has("time"):
+		time_i = int(_args["time"])
+		if TIMES[time_i][1] >= 0.0:
+			tod = TIMES[time_i][1]
+	if _args.has("weather"):
+		weather_i = int(_args["weather"])
+		rain = 1.0 if weather_i == 1 or weather_i == 3 else 0.0
+		mist = 1.0 if weather_i >= 2 else 0.0
+	cur_yaw = yaw
+	cur_dist = dist
+	cur_pitch = _pitch_for(view)
+	_refresh_chips()
+	if _args.has("drawer"):
+		_open_drawer(_args["drawer"])
+	if _args.has("ghost"):
+		_start_placing(_args["ghost"])
+		_move_ghost(Vector2i(13, 10))
+	if _args.has("drawertest"):
+		_drawer_test()
+	if _args.has("shot"):
+		_shot(float(_args.get("after", "2")), _args["shot"])
+
+
+# ======================================================================
+# Map
+# ======================================================================
+func _make_map() -> void:
+	elev.resize(N * N)
+	var noise := FastNoiseLite.new()
+	noise.seed = 5
+	noise.frequency = 0.17
+	for y in range(N):
+		for x in range(N):
+			var d := Vector2((x + 0.5 - 11.0), (y + 0.5 - 10.0) / 0.92).length()
+			var e := 0.80 - d * 0.042 + noise.get_noise_2d(x, y) * 0.05
+			var dl := Vector2(x + 0.5 - 18.5, y + 0.5 - 16.0).length()
+			if dl < 5.0:
+				e = lerpf(e, 0.43 + dl * 0.008, clampf(1.4 - dl / 4.0, 0.0, 1.0))
+			if PAD.has_point(Vector2i(x, y)):
+				e = 0.68
+			elev[y * N + x] = clampf(e, 0.0, 1.0)
+	heights = Image.create(N, N, false, Image.FORMAT_L8)
+	for y in range(N):
+		for x in range(N):
+			var e := elev[y * N + x]
+			heights.set_pixel(x, y, Color(e, e, e))
+	pad_y = W4.y_of(0.68)
+
+
+func gy(x: float, z: float) -> float:
+	return W4.y_of(sample.call(x, z))
+
+
+# ======================================================================
+# Scene
+# ======================================================================
+func _build_scene() -> void:
+	world = Node3D.new()
+	add_child(world)
+	var we := WorldEnvironment.new()
+	env = Environment.new()
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	sky_mat = ProceduralSkyMaterial.new()
+	sky_mat.sun_angle_max = 12.0
+	sky_mat.sun_curve = 0.12
+	sky.sky_material = sky_mat
+	env.sky = sky
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 0.9
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure = 1.05
+	env.tonemap_white = 6.0
+	env.fog_enabled = true
+	env.fog_density = 0.0025
+	env.fog_aerial_perspective = 0.15
+	env.adjustment_enabled = true
+	env.adjustment_saturation = 1.12
+	env.adjustment_contrast = 1.04
+	env.fog_sky_affect = 0.0
+	env.glow_enabled = true
+	env.glow_intensity = 0.55
+	env.glow_bloom = 0.04
+	env.glow_hdr_threshold = 1.1
+	we.environment = env
+	world.add_child(we)
+	sun = DirectionalLight3D.new()
+	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.directional_shadow_max_distance = 45.0
+	sun.shadow_blur = 1.6
+	sun.shadow_bias = 0.03
+	sun.shadow_normal_bias = 1.2
+	sun.light_angular_distance = 1.5
+	sun.shadow_opacity = 0.72
+	world.add_child(sun)
+	cam = Camera3D.new()
+	cam.fov = 32.0
+	cam.near = 0.2
+	cam.far = 400.0
+	world.add_child(cam)
+	cam.current = true
+	var w := W4.build(world, elev, N, heights)
+	ground_mat = w["ground_mat"]
+	water_mat = w["water_mat"]
+	water_node = w["water"]
+	sample = w["sample"]
+	puff_tex = _soft_disc(32)
+
+
+func _soft_disc(s: int) -> ImageTexture:
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	var c := s / 2.0
+	for y in range(s):
+		for x in range(s):
+			var d := Vector2(x + 0.5 - c, y + 0.5 - c).length() / c
+			var a := clampf(1.0 - d, 0.0, 1.0)
+			a = a * a * (3.0 - 2.0 * a)
+			var shade := 1.0 - clampf((y - c) / c, 0.0, 1.0) * 0.12
+			img.set_pixel(x, y, Color(shade, shade, shade * 1.02, a))
+	return ImageTexture.create_from_image(img)
+
+
+# ======================================================================
+# Content
+# ======================================================================
+func _keep(rec: Dictionary) -> Dictionary:
+	anims.append_array(rec["anim"])
+	for L in rec["lights"]:
+		var o := OmniLight3D.new()
+		o.light_color = L["col"]
+		o.omni_range = L["range"]
+		o.omni_attenuation = 1.4
+		o.light_energy = 0.0
+		o.position = L["pos"]
+		o.shadow_enabled = false
+		if L.get("drone", false):
+			rec["node"].add_child(o)
+		else:
+			world.add_child(o)
+		L["node"] = o
+		lights.append(L)
+	for p in rec["smoke"]:
+		emitters.append([p, true, randf()])
+	for p in rec["steam"]:
+		emitters.append([p, false, randf()])
+	return rec
+
+
+func _block(c: Vector2i, s: int) -> void:
+	for j in range(s):
+		for i in range(s):
+			blocked[c + Vector2i(i, j)] = true
+
+
+func _at(x: float, z: float) -> Vector3:
+	return Vector3(x, gy(x + 0.5, z + 0.5), z)
+
+
+func _place_content() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 11
+	_keep(P4.hub(world, Vector3(12, pad_y, 5)))
+	_block(Vector2i(12, 5), 3)
+	_keep(P4.smelter(world, Vector3(8, pad_y, 8)))
+	_block(Vector2i(8, 8), 2)
+	_keep(P4.constructor(world, Vector3(8, pad_y, 11)))
+	_block(Vector2i(8, 11), 2)
+	for c in [Vector2i(5, 8), Vector2i(5, 11)]:
+		_keep(P4.miner(world, Vector3(c.x, pad_y, c.y)))
+		_block(c, 1)
+	_keep(P4.ore(world, Vector3(6, pad_y, 5), "iron"))
+	_keep(P4.ore(world, Vector3(5, pad_y, 13), "copper"))
+	for p in [Vector2(11, 10), Vector2(7, 6), Vector2(15, 9), Vector2(14.6, 12.6)]:
+		_keep(P4.lamp(world, Vector3(p.x, pad_y, p.y)))
+	_keep(P4.laundry(world, Vector3(9, pad_y, 5)))
+	_keep(P4.pier(world, Vector3(13.0, 0.0, 17.3), 5))
+	_keep(P4.boat(world, Vector3(17.6, -0.02, 16.6)))
+	_keep(P4.harvester(world, Vector3(19, -0.02, 14)))
+	var palms := 0
+	var bushes := 0
+	var rocks := 0
+	for y in range(N):
+		for x in range(N):
+			var c := Vector2i(x, y)
+			if PAD.grow(1).has_point(c):
+				continue
+			var e := elev[y * N + x]
+			var r := rng.randf()
+			if e > 0.505 and e < 0.6 and r < 0.4 and palms < 16:
+				_keep(P4.palm(world, _at(x, y), palms % 3))
+				palms += 1
+			elif e > 0.6 and r < 0.3 and bushes < 12:
+				_keep(P4.bush(world, _at(x, y), bushes % 3))
+				bushes += 1
+			elif e > 0.55 and r < 0.38 and rocks < 6:
+				_keep(P4.rock(world, _at(x, y), rocks % 3))
+				rocks += 1
+	_keep(P4.rock(world, _at(16.5, 3.5), 1))
+	_keep(P4.bush(world, _at(15.5, 12.5), 2))
+	drone = _keep(P4.drone(world))
+	# belts: one combined mesh for every conveyor
+	var bk := Kit.new()
+	bk.base_y = pad_y
+	_chain(bk, [Vector2i(6, 8), Vector2i(7, 8)], 0, "ironsand")
+	_chain(bk, [Vector2i(10, 8), Vector2i(11, 8), Vector2i(12, 8)], 3, "iron_ingot")
+	_chain(bk, [Vector2i(10, 11), Vector2i(11, 11), Vector2i(12, 11), Vector2i(12, 10), Vector2i(12, 9)], 3, "iron_plate")
+	_chain(bk, [Vector2i(6, 11), Vector2i(7, 11)], 0, "copper_ore")
+	bk.commit(world)
+	W4.grass(world, sample, N, blocked, 9000)
+	_make_life(rng)
+
+
+func _dir_of(v: Vector2i) -> int:
+	return [Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(0, -1)].find(v)
+
+
+func _chain(bk: Kit, cells: Array, exit_dir: int, item: String) -> void:
+	const DV := [Vector2(1, 0), Vector2(0, 1), Vector2(-1, 0), Vector2(0, -1)]
+	var pts := []
+	for i in range(cells.size()):
+		var o: int = exit_dir if i == cells.size() - 1 else _dir_of(cells[i + 1] - cells[i])
+		var di: int = o if i == 0 else _dir_of(cells[i] - cells[i - 1])
+		P4.belt_half(bk, cells[i], di, 0, pad_y)
+		P4.belt_half(bk, cells[i], o, 1, pad_y)
+		blocked[cells[i]] = true
+		if i == 0:
+			pts.append(Vector2(cells[0]) + Vector2(0.5, 0.5) - DV[di] * 0.5)
+		pts.append(Vector2(cells[i]) + Vector2(0.5, 0.5))
+	pts.append(Vector2(cells[cells.size() - 1]) + Vector2(0.5, 0.5) + DV[exit_dir] * 0.5)
+	if not item_meshes.has(item):
+		item_meshes[item] = P4.item_mesh(item)
+	var items := []
+	var s := 0.15
+	while s < float(cells.size()):
+		var mi := MeshInstance3D.new()
+		mi.mesh = item_meshes[item]
+		mi.material_override = SH.prop_material()
+		world.add_child(mi)
+		items.append({"s": s, "node": mi})
+		s += 0.55
+	chains.append({"pts": pts, "items": items, "len": float(cells.size())})
+
+
+func _tiny(build: Callable) -> MeshInstance3D:
+	var k := Kit.new()
+	k.base_y = -1.0
+	k.ao_floor = 1.0
+	build.call(k)
+	return k.commit(world)
+
+
+func _make_life(rng: RandomNumberGenerator) -> void:
+	for i in range(4):
+		var crab := _tiny(func(k: Kit):
+			k.ball(Vector3(0, 0.03, 0), 0.05, Color("#e0604a"), 0, Vector3(1.3, 0.6, 1.0))
+			for s in [-1.0, 1.0]:
+				k.ball(Vector3(0.06 * s, 0.03, 0.05), 0.02, Color("#f07a5a"))
+				k.ball(Vector3(0.02 * s, 0.06, 0.03), 0.008, Color("#201820")))
+		crabs.append({"g": _random_in(rng, 0.5, 0.555), "dir": rng.randf() * TAU, "t": rng.randf() * 3.0, "node": crab})
+	for i in range(6):
+		var col: Color = [Color("#ffe27a"), Color("#ff9ab8"), Color("#ffffff")][i % 3]
+		var bf := Node3D.new()
+		world.add_child(bf)
+		var wings := []
+		for s in [-1.0, 1.0]:
+			var wp := Node3D.new()
+			bf.add_child(wp)
+			var wm := MeshInstance3D.new()
+			var q := QuadMesh.new()
+			q.size = Vector2(0.06, 0.05)
+			wm.mesh = q
+			var mat := StandardMaterial3D.new()
+			mat.albedo_color = col
+			mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+			wm.material_override = mat
+			wm.position = Vector3(0.03 * s, 0, 0)
+			wm.rotation.x = -PI / 2.0
+			wp.add_child(wm)
+			wings.append([wp, s])
+		butterflies.append({"g": _random_in(rng, 0.6, 1.0), "dir": rng.randf() * TAU, "t": rng.randf() * 3.0, "node": bf, "wings": wings})
+	for i in range(4):
+		var gl := Node3D.new()
+		world.add_child(gl)
+		var body := _tiny(func(k: Kit):
+			k.ball(Vector3.ZERO, 0.05, Color("#ffffff"), 0, Vector3(1.0, 0.8, 2.0))
+			k.ball(Vector3(0, 0.01, 0.1), 0.012, Color("#f2b830")))
+		body.reparent(gl)
+		var wings2 := []
+		for s in [-1.0, 1.0]:
+			var wp2 := Node3D.new()
+			gl.add_child(wp2)
+			var wk := Kit.new()
+			wk.base_y = -1.0
+			wk.ao_floor = 1.0
+			wk.box(Vector3(0.12 * s, -0.005, 0), Vector3(0.24, 0.01, 0.07), Color("#f4f6fa"), 0, 0.004)
+			wk.commit(wp2)
+			wings2.append([wp2, s])
+		gulls.append({"g": Vector2(rng.randf_range(-6, 28), rng.randf_range(-4, 26)), "v": Vector2(rng.randf_range(0.5, 1.0), rng.randf_range(-0.3, 0.3)), "ph": rng.randf() * TAU, "y": rng.randf_range(2.4, 3.6), "node": gl, "wings": wings2})
+	for i in range(3):
+		var f := _tiny(func(k: Kit): k.ball(Vector3.ZERO, 0.05, Color("#b8d8f0"), 7, Vector3(0.6, 0.6, 1.5)))
+		fish.append({"g": _random_in(rng, 0.25, 0.42), "t": rng.randf() * 6.0, "node": f})
+	for i in range(14):
+		var ff := _tiny(func(k: Kit): k.ball(Vector3.ZERO, 0.025, Color("#fff4a0"), 8))
+		fireflies.append({"g": _random_in(rng, 0.6, 1.0), "t": rng.randf() * 10.0, "node": ff})
+	# rain: one multimesh of falling streaks around the camera target
+	var rm := MultiMesh.new()
+	rm.transform_format = MultiMesh.TRANSFORM_3D
+	var streak := BoxMesh.new()
+	streak.size = Vector3(0.012, 0.32, 0.012)
+	rm.mesh = streak
+	rm.instance_count = 700
+	raindrops = MultiMeshInstance3D.new()
+	raindrops.multimesh = rm
+	var rmat := StandardMaterial3D.new()
+	rmat.albedo_color = Color(0.85, 0.92, 1.0, 0.5)
+	rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	raindrops.material_override = rmat
+	raindrops.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	raindrops.visible = false
+	world.add_child(raindrops)
+
+
+func _random_in(rng: RandomNumberGenerator, lo: float, hi: float) -> Vector2:
+	for i in range(400):
+		var g := Vector2(rng.randf_range(1, N - 1), rng.randf_range(1, N - 1))
+		var e: float = sample.call(g.x, g.y)
+		if e > lo and e < hi:
+			return g
+	return Vector2(N / 2.0, N / 2.0)
+
+
+# ======================================================================
+# Update
+# ======================================================================
+func _process(dt: float) -> void:
+	t += dt
+	var tm: float = TIMES[time_i][1]
+	if tm < 0.0:
+		tod = fmod(tod + dt / 120.0, 1.0)
+	else:
+		var diff := fposmod(tm - tod + 0.5, 1.0) - 0.5
+		tod = fposmod(tod + diff * (1.0 - exp(-dt * 1.8)), 1.0)
+	var w: String = WEATHERS[weather_i]
+	rain = move_toward(rain, 1.0 if w == "Rain" or w == "Storm" else 0.0, dt * 0.7)
+	mist = move_toward(mist, 1.0 if w == "Mist" or w == "Storm" else 0.0, dt * 0.5)
+	water = 0.455 + 0.025 * sin(t * TAU / 70.0) + (0.008 if w == "Storm" else 0.0)
+	_update_camera(dt)
+	_update_sky()
+	SH.set_all("rain", rain)
+	SH.set_all("water", water)
+	SH.set_all("glow", clampf(night * 1.3, 0.0, 1.0))
+	water_node.position = Vector3(snappedf(cur_target.x, 4.0), (water - W4.BASE_E) * W4.Y_SCALE, snappedf(cur_target.z, 4.0))
+	_animate(dt)
+	_update_life(dt)
+	_update_puffs(dt)
+	_update_rain()
+	for th in thumbs:
+		if is_instance_valid(th):
+			th.rotate_y(dt * 0.7)
+	if toast_t > 0.0:
+		toast_t -= dt
+		toast.modulate.a = clampf(toast_t / 0.4, 0.0, 1.0)
+	if Engine.get_process_frames() % 15 == 0:
+		time_btn.get_meta("icon").queue_redraw()
+		for b in dock_buttons.values():
+			b.get_meta("icon").queue_redraw()
+
+
+func _pitch_for(v: float) -> float:
+	return deg_to_rad(lerpf(16.0, 64.0, v))
+
+
+func _update_camera(dt: float) -> void:
+	if touches.is_empty() and pan_vel.length() > 0.001:
+		target += pan_vel * dt
+		pan_vel *= exp(-dt * 4.0)
+	target.x = clampf(target.x, 0.0, float(N))
+	target.z = clampf(target.z, 0.0, float(N))
+	dist = clampf(dist, 6.0, 42.0)
+	var k := 1.0 - exp(-dt * 9.0)
+	cur_target = cur_target.lerp(target, k)
+	cur_yaw = lerp_angle(cur_yaw, yaw, k)
+	cur_dist = lerpf(cur_dist, dist, k)
+	cur_pitch = lerp_angle(cur_pitch, _pitch_for(view), k)
+	var back := Vector3(sin(cur_yaw) * cos(cur_pitch), sin(cur_pitch), cos(cur_yaw) * cos(cur_pitch))
+	cam.look_at_from_position(cur_target + back * cur_dist, cur_target, Vector3.UP)
+	sun.directional_shadow_max_distance = cur_dist + 18.0
+
+
+func _update_sky() -> void:
+	var day := smoothstep(0.2, 0.3, tod) * (1.0 - smoothstep(0.74, 0.84, tod))
+	night = 1.0 - day
+	var a := clampf((tod - 0.22) / 0.58, 0.0, 1.0) * PI
+	var el := deg_to_rad(8.0 + 50.0 * sin(a))
+	var az := lerpf(deg_to_rad(-100.0), deg_to_rad(100.0), a / PI)
+	var dir := Vector3(sin(az) * cos(el), sin(el), cos(az) * cos(el))
+	if day < 0.5:
+		dir = Vector3(-0.4, 0.75, 0.5).normalized()
+	sun.look_at_from_position(cur_target + dir * 30.0, cur_target, Vector3.UP)
+	var noon := clampf(1.0 - absf(tod - 0.5) / 0.27, 0.0, 1.0)
+	var golden := (1.0 - noon) * day
+	sun.light_color = Color("#ffb878").lerp(Color("#fff6e8"), noon).lerp(Color("#8ea4f0"), night)
+	sun.light_energy = lerpf(0.22, 1.25, day) * (1.0 - 0.45 * rain) * (1.0 - 0.25 * mist)
+	var top := Color("#5ea6e6").lerp(Color("#7a8ad0"), golden * 0.6).lerp(Color("#0d1734"), night)
+	var hor := Color("#cfe9f6").lerp(Color("#ffb880"), golden * 1.2).lerp(Color("#1e2e5c"), night)
+	var grey := Color("#9aa6b8").lerp(Color("#1c2438"), night)
+	top = top.lerp(grey, rain * 0.75)
+	hor = hor.lerp(grey.lightened(0.15), maxf(rain * 0.7, mist * 0.6))
+	sky_mat.sky_top_color = top
+	sky_mat.sky_horizon_color = hor
+	sky_mat.ground_horizon_color = hor
+	sky_mat.ground_bottom_color = hor.darkened(0.3)
+	env.ambient_light_energy = lerpf(0.28, 0.75, day) * (1.0 - golden * 0.25)
+	env.fog_light_color = hor
+	env.fog_density = 0.0025 + mist * 0.03 + rain * 0.008
+	env.fog_aerial_perspective = 0.15 + mist * 0.45
+	for L in lights:
+		var o: OmniLight3D = L["node"]
+		var e: float = L["energy"] * night * 1.1
+		if L.get("always", false):
+			e = maxf(e, L["energy"] * (0.35 + 0.08 * sin(t * 11.0)))
+		o.light_energy = e
+	var hub_beacon: Dictionary = {}
+	for L in lights:
+		if L.get("beacon", false):
+			hub_beacon = L
+	if not hub_beacon.is_empty():
+		var o2: OmniLight3D = hub_beacon["node"]
+		o2.light_energy = hub_beacon["energy"] * night * (1.2 + 0.4 * sin(t * 1.5))
+
+
+func _animate(dt: float) -> void:
+	for a in anims:
+		var n: Node3D = a["node"]
+		match a["kind"]:
+			"spin":
+				n.rotate(a["axis"], a["speed"] * dt)
+			"piston":
+				n.position = a["base"] + Vector3(0, -absf(sin(t * a["speed"])) * a["amp"], 0)
+			"rock":
+				n.basis = Basis(a["axis"], sin(t * a["speed"]) * a["amp"])
+			"sway":
+				n.rotation = Vector3(sin(t * a["speed"]) * a["amp"], 0, cos(t * a["speed"] * 0.8) * a["amp"])
+			"flap":
+				n.rotation = Vector3(sin(t * a["speed"]) * a["amp"] * 0.6, sin(t * a["speed"] * 0.7) * a["amp"], 0)
+			"bob":
+				n.position = a["base"] + Vector3(0, sin(t * a["speed"]) * a["amp"], 0)
+				n.rotation.z = sin(t * a["speed"] * 0.8) * 0.04
+	var dg := Vector2(11.0, 9.0) + Vector2(cos(t * 0.3) * 4.0, sin(t * 0.6) * 2.5)
+	var dn: Node3D = drone["node"]
+	dn.position = Vector3(dg.x, pad_y + 1.3 + sin(t * 2.0) * 0.08, dg.y)
+	dn.rotation = Vector3(sin(t * 0.6) * 0.08, -t * 0.3, cos(t * 0.3) * 0.08)
+	for ch in chains:
+		for it in ch["items"]:
+			it["s"] = fmod(it["s"] + dt * 1.1, ch["len"])
+			var g := _along(ch["pts"], it["s"])
+			var node: MeshInstance3D = it["node"]
+			node.position = Vector3(g.x, pad_y + 0.12, g.y)
+
+
+func _along(pts: Array, s: float) -> Vector2:
+	var rem := s
+	for i in range(pts.size() - 1):
+		var L: float = (pts[i + 1] - pts[i]).length()
+		if rem <= L or i == pts.size() - 2:
+			return pts[i].lerp(pts[i + 1], clampf(rem / maxf(L, 0.001), 0.0, 1.0))
+		rem -= L
+	return pts[pts.size() - 1]
+
+
+func _update_life(dt: float) -> void:
+	for c in crabs:
+		c["t"] += dt
+		if fmod(c["t"], 4.0) < 2.2:
+			var ng: Vector2 = c["g"] + Vector2(cos(c["dir"]), sin(c["dir"])) * dt * 0.3
+			var e: float = sample.call(ng.x, ng.y)
+			if e > 0.49 and e < 0.56:
+				c["g"] = ng
+			else:
+				c["dir"] += PI * 0.7
+		var cn: Node3D = c["node"]
+		cn.position = Vector3(c["g"].x, gy(c["g"].x, c["g"].y) + absf(sin(c["t"] * 14.0)) * 0.01, c["g"].y)
+		cn.rotation.y = -c["dir"] + PI / 2.0
+	for b in butterflies:
+		b["t"] += dt
+		b["dir"] += sin(b["t"] * 1.3) * dt * 1.8
+		var ng2: Vector2 = b["g"] + Vector2(cos(b["dir"]), sin(b["dir"])) * dt * 0.45
+		if sample.call(ng2.x, ng2.y) > 0.58:
+			b["g"] = ng2
+		else:
+			b["dir"] += PI
+		var bn: Node3D = b["node"]
+		bn.visible = night < 0.6 and rain < 0.5
+		bn.position = Vector3(b["g"].x, gy(b["g"].x, b["g"].y) + 0.35 + sin(b["t"] * 2.5) * 0.1, b["g"].y)
+		bn.rotation.y = -b["dir"]
+		for wg in b["wings"]:
+			(wg[0] as Node3D).rotation.z = wg[1] * (0.3 + sin(b["t"] * 18.0) * 0.9)
+	for g in gulls:
+		g["g"] += g["v"] * dt
+		g["ph"] += dt * 5.0
+		if g["g"].x > 32:
+			g["g"].x = -10
+		var gn: Node3D = g["node"]
+		gn.position = Vector3(g["g"].x, g["y"] + sin(g["ph"] * 0.3) * 0.2, g["g"].y)
+		gn.rotation.y = -atan2(g["v"].y, g["v"].x) + PI / 2.0
+		for wg in g["wings"]:
+			(wg[0] as Node3D).rotation.z = wg[1] * sin(g["ph"]) * 0.5
+	for f in fish:
+		f["t"] += dt
+		var ph := fmod(f["t"], 7.0)
+		var fnode: Node3D = f["node"]
+		fnode.visible = ph < 1.0
+		if fnode.visible:
+			var k := ph
+			fnode.position = Vector3(f["g"].x + k * 0.5, (water - W4.BASE_E) - 0.05 + sin(k * PI) * 0.35, f["g"].y)
+			fnode.rotation = Vector3(-cos(k * PI) * 0.9, PI / 2.0, 0)
+	for ff in fireflies:
+		ff["t"] += dt
+		var fn: Node3D = ff["node"]
+		fn.visible = night > 0.5
+		if fn.visible:
+			var g2: Vector2 = ff["g"] + Vector2(sin(ff["t"] * 0.4), cos(ff["t"] * 0.33)) * 0.6
+			fn.position = Vector3(g2.x, gy(g2.x, g2.y) + 0.3 + sin(ff["t"] * 1.3) * 0.15, g2.y)
+			fn.scale = Vector3.ONE * (0.6 + 0.4 * sin(ff["t"] * 3.0 + g2.x))
+
+
+func _update_puffs(dt: float) -> void:
+	for src in emitters:
+		src[2] -= dt
+		if src[2] <= 0.0:
+			src[2] = randf_range(0.35, 0.6) if src[1] else randf_range(0.9, 1.8)
+			var s := Sprite3D.new()
+			s.texture = puff_tex
+			s.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			s.shaded = false
+			s.transparent = true
+			s.pixel_size = 0.006
+			s.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			world.add_child(s)
+			puffs.append({"s": s, "p": src[0], "age": 0.0, "smoke": src[1], "life": 3.2 if src[1] else 1.6})
+	var keep := []
+	for p in puffs:
+		p["age"] += dt
+		var s: Sprite3D = p["s"]
+		if p["age"] > p["life"]:
+			s.queue_free()
+			continue
+		var k: float = p["age"] / p["life"]
+		p["p"] += Vector3(0.12 + 0.08 * sin(p["age"] * 1.7), 0.32 * (1.0 - k * 0.4), 0.04) * dt
+		s.position = p["p"]
+		s.pixel_size = lerpf(0.005, 0.016, k) if p["smoke"] else lerpf(0.004, 0.011, k)
+		var base := Color(0.86, 0.85, 0.88) if p["smoke"] else Color(1, 1, 1)
+		var lit := lerpf(1.0, 0.45, night)
+		s.modulate = Color(base.r * lit, base.g * lit, base.b * lit, (1.0 - k) * (0.75 if p["smoke"] else 0.6) * smoothstep(0.0, 0.08, k))
+		keep.append(p)
+	puffs = keep
+
+
+func _update_rain() -> void:
+	raindrops.visible = rain > 0.02
+	if not raindrops.visible:
+		return
+	var mm := raindrops.multimesh
+	(raindrops.material_override as StandardMaterial3D).albedo_color.a = 0.45 * rain
+	var c := cur_target
+	var span := clampf(cur_dist * 0.9, 8.0, 30.0)
+	for i in range(mm.instance_count):
+		var h1 := fmod(sin(i * 12.9898) * 43758.5453, 1.0)
+		var h2 := fmod(sin(i * 78.233) * 12543.123, 1.0)
+		var h3 := fmod(sin(i * 37.719) * 9173.71, 1.0)
+		var x := c.x + (absf(h1) - 0.5) * span * 2.0
+		var z := c.z + (absf(h2) - 0.5) * span * 2.0
+		var y := 6.0 - fmod(t * 9.0 + absf(h3) * 6.0, 6.0) + gy(x, z)
+		mm.set_instance_transform(i, Transform3D(Basis(Vector3.FORWARD, 0.12), Vector3(x, y, z)))
+
+
+# ======================================================================
+# UI — minimal floating controls
+# ======================================================================
+func _fonts() -> void:
+	var m = load("res://assets/fonts/Fredoka-Medium.woff2")
+	var b = load("res://assets/fonts/Fredoka-SemiBold.woff2")
+	font_m = m if m is Font else ThemeDB.fallback_font
+	font_b = b if b is Font else font_m
+
+
+func _soft(bg: Color, radius: int, shadow: int = 6) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = bg
+	s.set_corner_radius_all(radius)
+	s.corner_detail = 10
+	s.shadow_color = Color(0.1, 0.15, 0.2, 0.18)
+	s.shadow_size = shadow
+	s.shadow_offset = Vector2(0, 2)
+	s.set_content_margin_all(6)
+	s.anti_aliasing = true
+	return s
+
+
+func _label(text: String, size: int = 12, col: Color = Color("#3d4a52"), bold: bool = false) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_override("font", font_b if bold else font_m)
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", col)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
+
+
+func _round_button(size: float, draw_icon: Callable, cb: Callable) -> Button:
+	var b := Button.new()
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(size, size)
+	var r := int(size / 2.0)
+	b.add_theme_stylebox_override("normal", _soft(Color(1, 1, 1, 0.82), r))
+	b.add_theme_stylebox_override("hover", _soft(Color(1, 1, 1, 0.9), r))
+	b.add_theme_stylebox_override("pressed", _soft(Color("#dff3ef"), r, 3))
+	b.add_theme_stylebox_override("hover_pressed", _soft(Color("#dff3ef"), r, 3))
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	var ic := Control.new()
+	ic.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ic.draw.connect(func(): draw_icon.call(ic, ic.size * 0.5, size * 0.3))
+	b.add_child(ic)
+	b.pressed.connect(cb)
+	b.set_meta("icon", ic)
+	return b
+
+
+func _build_ui() -> void:
+	_fonts()
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	ui = Control.new()
+	ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(ui)
+
+	# goal card (top-left)
+	var goal := PanelContainer.new()
+	goal.add_theme_stylebox_override("panel", _soft(Color(1, 1, 1, 0.72), 14))
+	goal.position = Vector2(10, 12)
+	goal.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(goal)
+	var gv := VBoxContainer.new()
+	gv.add_theme_constant_override("separation", 3)
+	goal.add_child(gv)
+	gv.add_child(_label("Foothold", 13, Color("#2f6f6a"), true))
+	for row in [["Iron plates", 18, 30, Color("#c9d0dc")], ["Iron rods", 7, 20, Color("#b8bfcc")]]:
+		var hb := HBoxContainer.new()
+		hb.add_theme_constant_override("separation", 6)
+		var dot := Control.new()
+		dot.custom_minimum_size = Vector2(10, 10)
+		dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var dc: Color = row[3]
+		dot.draw.connect(func(): dot.draw_circle(Vector2(5, 5), 4.5, dc))
+		hb.add_child(dot)
+		hb.add_child(_label("%s  %d/%d" % [row[0], row[1], row[2]], 11))
+		gv.add_child(hb)
+		var bar := Control.new()
+		bar.custom_minimum_size = Vector2(118, 4)
+		var frac: float = float(row[1]) / float(row[2])
+		bar.draw.connect(func():
+			bar.draw_rect(Rect2(Vector2.ZERO, bar.size), Color(0.2, 0.3, 0.35, 0.12))
+			bar.draw_rect(Rect2(Vector2.ZERO, Vector2(bar.size.x * frac, bar.size.y)), Color("#5fb8ad")))
+		gv.add_child(bar)
+
+	# time + weather chips (top-right)
+	var tr := HBoxContainer.new()
+	tr.anchor_left = 1.0
+	tr.anchor_right = 1.0
+	tr.offset_left = -96
+	tr.offset_right = -10
+	tr.offset_top = 12
+	tr.add_theme_constant_override("separation", 8)
+	ui.add_child(tr)
+	time_btn = _round_button(38, _icon_time, func():
+		time_i = (time_i + 1) % TIMES.size()
+		_refresh_chips())
+	sky_btn = _round_button(38, _icon_sky, func():
+		weather_i = (weather_i + 1) % WEATHERS.size()
+		_refresh_chips())
+	for b in [time_btn, sky_btn]:
+		var col := VBoxContainer.new()
+		col.add_theme_constant_override("separation", 1)
+		col.add_child(b)
+		var cap := _label("", 9, Color(1, 1, 1, 0.95))
+		cap.add_theme_color_override("font_outline_color", Color(0.1, 0.2, 0.25, 0.5))
+		cap.add_theme_constant_override("outline_size", 3)
+		cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		col.add_child(cap)
+		b.set_meta("cap", cap)
+		tr.add_child(col)
+
+	# tilt slider (right edge)
+	var sc := VBoxContainer.new()
+	sc.anchor_left = 1.0
+	sc.anchor_right = 1.0
+	sc.anchor_top = 0.5
+	sc.anchor_bottom = 0.5
+	sc.offset_left = -34
+	sc.offset_right = -8
+	sc.offset_top = -95
+	sc.offset_bottom = 95
+	ui.add_child(sc)
+	var top_ic := Control.new()
+	top_ic.custom_minimum_size = Vector2(26, 16)
+	top_ic.draw.connect(func(): _icon_eye(top_ic, Vector2(13, 8), true))
+	top_ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sc.add_child(top_ic)
+	slider = VSlider.new()
+	slider.min_value = 0.0
+	slider.max_value = 1.0
+	slider.step = 0.0
+	slider.value = view
+	slider.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	slider.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	slider.focus_mode = Control.FOCUS_NONE
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color(1, 1, 1, 0.45)
+	track.set_corner_radius_all(3)
+	track.content_margin_left = 3
+	track.content_margin_right = 3
+	slider.add_theme_stylebox_override("slider", track)
+	slider.add_theme_stylebox_override("grabber_area", StyleBoxEmpty.new())
+	slider.add_theme_stylebox_override("grabber_area_highlight", StyleBoxEmpty.new())
+	var knob := _knob_texture()
+	slider.add_theme_icon_override("grabber", knob)
+	slider.add_theme_icon_override("grabber_highlight", knob)
+	slider.value_changed.connect(func(v: float): view = v)
+	sc.add_child(slider)
+	var low_ic := Control.new()
+	low_ic.custom_minimum_size = Vector2(26, 16)
+	low_ic.draw.connect(func(): _icon_eye(low_ic, Vector2(13, 8), false))
+	low_ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sc.add_child(low_ic)
+
+	# toast
+	toast = _label("", 12, Color("#2f6f6a"), true)
+	toast.anchor_left = 0.5
+	toast.anchor_right = 0.5
+	toast.offset_left = -150
+	toast.offset_right = 150
+	toast.offset_top = 92
+	toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	toast.add_theme_color_override("font_outline_color", Color(1, 1, 1, 0.9))
+	toast.add_theme_constant_override("outline_size", 6)
+	ui.add_child(toast)
+
+	# drawer (floating card row)
+	drawer = PanelContainer.new()
+	drawer.add_theme_stylebox_override("panel", _soft(Color(1, 1, 1, 0.78), 18, 8))
+	drawer.anchor_top = 1.0
+	drawer.anchor_bottom = 1.0
+	drawer.anchor_left = 0.0
+	drawer.anchor_right = 1.0
+	drawer.offset_left = 10
+	drawer.offset_right = -10
+	drawer.offset_top = -170
+	drawer.offset_bottom = -78
+	drawer.modulate.a = 0.0
+	drawer.visible = false
+	ui.add_child(drawer)
+	var scroll := ScrollContainer.new()
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	drawer.add_child(scroll)
+	drawer_row = HBoxContainer.new()
+	drawer_row.add_theme_constant_override("separation", 8)
+	scroll.add_child(drawer_row)
+
+	# placement hint bar
+	place_bar = HBoxContainer.new()
+	place_bar.anchor_top = 1.0
+	place_bar.anchor_bottom = 1.0
+	place_bar.anchor_left = 0.5
+	place_bar.anchor_right = 0.5
+	place_bar.offset_left = -140
+	place_bar.offset_right = 140
+	place_bar.offset_top = -122
+	place_bar.offset_bottom = -88
+	place_bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	place_bar.visible = false
+	ui.add_child(place_bar)
+	var hint := PanelContainer.new()
+	hint.add_theme_stylebox_override("panel", _soft(Color(1, 1, 1, 0.8), 14))
+	hint.add_child(_label("Drag to move, lift to build", 11))
+	place_bar.add_child(hint)
+	var cancel := Button.new()
+	cancel.text = "Cancel"
+	cancel.focus_mode = Control.FOCUS_NONE
+	cancel.add_theme_font_override("font", font_b)
+	cancel.add_theme_font_size_override("font_size", 11)
+	cancel.add_theme_color_override("font_color", Color("#b0504a"))
+	cancel.add_theme_stylebox_override("normal", _soft(Color(1, 1, 1, 0.85), 14))
+	cancel.add_theme_stylebox_override("hover", _soft(Color(1, 1, 1, 0.95), 14))
+	cancel.add_theme_stylebox_override("pressed", _soft(Color("#f6e0dc"), 14))
+	cancel.pressed.connect(_stop_placing)
+	place_bar.add_child(cancel)
+
+	# dock (bottom): floating round category buttons
+	var dock := HBoxContainer.new()
+	dock.anchor_top = 1.0
+	dock.anchor_bottom = 1.0
+	dock.anchor_right = 1.0
+	dock.offset_top = -70
+	dock.offset_bottom = -10
+	dock.alignment = BoxContainer.ALIGNMENT_CENTER
+	dock.add_theme_constant_override("separation", 12)
+	ui.add_child(dock)
+	var icons := {"extract": _icon_pick, "process": _icon_flame, "logistics": _icon_belt, "power": _icon_gear, "decor": _icon_flower}
+	for cat in ["extract", "process", "logistics", "power", "decor"]:
+		var col2 := VBoxContainer.new()
+		col2.add_theme_constant_override("separation", 1)
+		dock.add_child(col2)
+		var b2 := _round_button(44, icons[cat], _on_dock.bind(cat))
+		b2.toggle_mode = true
+		b2.gui_input.connect(_dock_gui.bind(cat))
+		col2.add_child(b2)
+		var l := _label(cat.capitalize(), 9, Color(1, 1, 1, 0.95))
+		l.add_theme_color_override("font_outline_color", Color(0.1, 0.2, 0.25, 0.55))
+		l.add_theme_constant_override("outline_size", 3)
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		col2.add_child(l)
+		dock_buttons[cat] = b2
+
+
+func _knob_texture() -> ImageTexture:
+	var s := 24
+	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
+	var c := Vector2(s / 2.0, s / 2.0 - 0.5)
+	for y in range(s):
+		for x in range(s):
+			var p := Vector2(x + 0.5, y + 0.5)
+			var d := p.distance_to(c)
+			var sh := clampf(1.0 - (p.distance_to(c + Vector2(0, 1.5)) - 8.0) / 3.0, 0.0, 1.0) * 0.25
+			var col := Color(0.1, 0.2, 0.25, sh)
+			if d < 9.0:
+				var a := clampf(9.0 - d, 0.0, 1.0)
+				var face := Color("#ffffff").lerp(Color("#5fb8ad"), 1.0 if d < 4.0 else 0.0)
+				col = col.lerp(Color(face, 1.0), a)
+			img.set_pixel(x, y, col)
+	return ImageTexture.create_from_image(img)
+
+
+# --- vector icons ---------------------------------------------------------
+const INK := Color("#3d5a5e")
+
+
+func _icon_pick(ci: Control, c: Vector2, r: float) -> void:
+	ci.draw_line(c + Vector2(-r * 0.7, r * 0.8), c + Vector2(r * 0.5, -r * 0.4), Color("#a87448"), r * 0.28, true)
+	ci.draw_arc(c + Vector2(r * 0.35, -r * 0.25), r * 0.75, PI * 1.05, PI * 1.95, 12, Color("#8a93a8"), r * 0.3, true)
+
+
+func _icon_flame(ci: Control, c: Vector2, r: float) -> void:
+	var pts := PackedVector2Array()
+	for i in range(24):
+		var a := i * TAU / 24.0
+		var rr := r * (0.75 + 0.35 * maxf(0.0, -sin(a)) )
+		pts.append(c + Vector2(cos(a) * rr * 0.75, sin(a) * rr - r * 0.1 - maxf(0.0, -sin(a)) * r * 0.5))
+	ci.draw_colored_polygon(pts, Color("#f08a4a"))
+	ci.draw_circle(c + Vector2(0, r * 0.25), r * 0.38, Color("#ffd166"))
+
+
+func _icon_belt(ci: Control, c: Vector2, r: float) -> void:
+	ci.draw_rect(Rect2(c + Vector2(-r, r * 0.25), Vector2(r * 2.0, r * 0.45)), Color("#a87448"))
+	for i in range(3):
+		ci.draw_circle(c + Vector2(-r * 0.66 + i * r * 0.66, r * 0.47), r * 0.14, Color("#dcaa50"))
+	ci.draw_line(c + Vector2(-r * 0.8, -r * 0.35), c + Vector2(r * 0.6, -r * 0.35), INK, r * 0.2, true)
+	ci.draw_colored_polygon(PackedVector2Array([c + Vector2(r * 0.95, -r * 0.35), c + Vector2(r * 0.45, -r * 0.75), c + Vector2(r * 0.45, r * 0.05)]), INK)
+
+
+func _icon_gear(ci: Control, c: Vector2, r: float) -> void:
+	for i in range(8):
+		var a := i * TAU / 8.0 + t * 0.3
+		ci.draw_line(c + Vector2(cos(a), sin(a)) * r * 0.55, c + Vector2(cos(a), sin(a)) * r * 1.0, Color("#dcaa50"), r * 0.32, true)
+	ci.draw_circle(c, r * 0.68, Color("#dcaa50"))
+	ci.draw_circle(c, r * 0.3, Color(1, 1, 1, 0.9))
+
+
+func _icon_flower(ci: Control, c: Vector2, r: float) -> void:
+	ci.draw_line(c + Vector2(0, r * 0.2), c + Vector2(0, r * 1.0), Color("#5ea64c"), r * 0.18, true)
+	for i in range(5):
+		var a := i * TAU / 5.0 - PI / 2.0
+		ci.draw_circle(c + Vector2(cos(a), sin(a)) * r * 0.42 - Vector2(0, r * 0.15), r * 0.3, Color("#ff9ab8"))
+	ci.draw_circle(c - Vector2(0, r * 0.15), r * 0.22, Color("#ffd166"))
+
+
+func _icon_time(ci: Control, c: Vector2, r: float) -> void:
+	if night > 0.5:
+		ci.draw_circle(c, r, Color("#f2f0ff"))
+		ci.draw_circle(c + Vector2(r * 0.45, -r * 0.3), r * 0.85, Color(1, 1, 1, 0.82).lerp(Color("#dff3ef"), 0.0))
+	else:
+		for i in range(8):
+			var a := i * TAU / 8.0
+			ci.draw_line(c + Vector2(cos(a), sin(a)) * r * 0.8, c + Vector2(cos(a), sin(a)) * r * 1.15, Color("#f2b84a"), r * 0.2, true)
+		ci.draw_circle(c, r * 0.62, Color("#ffcf5a"))
+
+
+func _icon_sky(ci: Control, c: Vector2, r: float) -> void:
+	var cloud := Color("#9fb4c8")
+	ci.draw_circle(c + Vector2(-r * 0.35, 0), r * 0.45, cloud)
+	ci.draw_circle(c + Vector2(r * 0.25, -r * 0.15), r * 0.58, cloud)
+	ci.draw_rect(Rect2(c + Vector2(-r * 0.8, 0), Vector2(r * 1.6, r * 0.45)), cloud)
+	var w: String = WEATHERS[weather_i]
+	if w == "Rain" or w == "Storm":
+		for i in range(3):
+			ci.draw_line(c + Vector2(-r * 0.5 + i * r * 0.5, r * 0.65), c + Vector2(-r * 0.6 + i * r * 0.5, r * 1.0), Color("#5fa8e6"), r * 0.14, true)
+	elif w == "Clear":
+		ci.draw_circle(c + Vector2(r * 0.55, -r * 0.55), r * 0.35, Color("#ffcf5a"))
+
+
+func _icon_eye(ci: Control, c: Vector2, top: bool) -> void:
+	var col := Color(1, 1, 1, 0.9)
+	if top:
+		ci.draw_rect(Rect2(c - Vector2(6, 4), Vector2(12, 8)), col, false, 1.5)
+		ci.draw_rect(Rect2(c - Vector2(2, 1), Vector2(4, 3)), col)
+	else:
+		ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-7, 4), c + Vector2(7, 4), c + Vector2(4, -1), c + Vector2(-4, -1)]), col)
+		ci.draw_rect(Rect2(c + Vector2(-2, -5), Vector2(4, 4)), col)
+
+
+func _refresh_chips() -> void:
+	time_btn.get_meta("cap").text = TIMES[time_i][0]
+	sky_btn.get_meta("cap").text = WEATHERS[weather_i]
+	time_btn.get_meta("icon").queue_redraw()
+	sky_btn.get_meta("icon").queue_redraw()
+
+
+const CATALOG := {
+	"extract": [["miner", "Pump Drill", 5], ["harvester", "Kelp Raft", 6]],
+	"process": [["smelter", "Stone Kiln", 10], ["constructor", "Press Works", 20]],
+	"logistics": [["lamp", "Lamp Post", 2], ["laundry", "Washing Line", 1]],
+	"power": [["", "Tide Mill", 0], ["", "Steam Pipe", 0]],
+	"decor": [["palm", "Palm", 0], ["bush", "Flower Bush", 0], ["rock", "Boulder", 0]],
+}
+
+
+func _dock_gui(ev: InputEvent, cat: String) -> void:
+	if ev is InputEventScreenDrag and ev.relative.y < -4.0 and drawer_open != cat:
+		_open_drawer(cat)
+
+
+func _on_dock(cat: String) -> void:
+	if drawer_open == cat:
+		_close_drawer()
+	else:
+		_open_drawer(cat)
+
+
+func _open_drawer(cat: String) -> void:
+	drawer_open = cat
+	for k in dock_buttons:
+		dock_buttons[k].set_pressed_no_signal(k == cat)
+	for c in drawer_row.get_children():
+		c.queue_free()
+	thumbs.clear()
+	for card in CATALOG[cat]:
+		drawer_row.add_child(_card(card))
+	drawer.visible = true
+	if drawer_tween and drawer_tween.is_valid():
+		drawer_tween.kill()
+	drawer.offset_top = -150
+	drawer.offset_bottom = -58
+	drawer_tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	drawer_tween.tween_property(drawer, "offset_top", -172.0, 0.28)
+	drawer_tween.tween_property(drawer, "offset_bottom", -80.0, 0.28)
+	drawer_tween.tween_property(drawer, "modulate:a", 1.0, 0.18)
+
+
+func _close_drawer() -> void:
+	drawer_open = ""
+	for k in dock_buttons:
+		dock_buttons[k].set_pressed_no_signal(false)
+	if drawer_tween and drawer_tween.is_valid():
+		drawer_tween.kill()
+	drawer_tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	drawer_tween.tween_property(drawer, "offset_top", -150.0, 0.16)
+	drawer_tween.tween_property(drawer, "offset_bottom", -58.0, 0.16)
+	drawer_tween.tween_property(drawer, "modulate:a", 0.0, 0.16)
+	drawer_tween.chain().tween_callback(func(): drawer.visible = false)
+
+
+func _build_prop(key: String, parent: Node3D) -> Dictionary:
+	match key:
+		"miner": return P4.miner(parent, Vector3.ZERO)
+		"harvester": return P4.harvester(parent, Vector3.ZERO)
+		"smelter": return P4.smelter(parent, Vector3.ZERO)
+		"constructor": return P4.constructor(parent, Vector3.ZERO)
+		"lamp": return P4.lamp(parent, Vector3.ZERO)
+		"laundry": return P4.laundry(parent, Vector3.ZERO)
+		"palm": return P4.palm(parent, Vector3.ZERO, randi() % 3)
+		"bush": return P4.bush(parent, Vector3.ZERO, randi() % 3)
+		"rock": return P4.rock(parent, Vector3.ZERO, randi() % 3)
+	return {}
+
+
+func _size_of(key: String) -> int:
+	return 2 if key in ["smelter", "constructor", "laundry"] else 1
+
+
+func _card(card: Array) -> Control:
+	var b := Button.new()
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(92, 84)
+	b.add_theme_stylebox_override("normal", _soft(Color("#fbf6ec"), 12, 3))
+	b.add_theme_stylebox_override("hover", _soft(Color("#fffaf0"), 12, 3))
+	b.add_theme_stylebox_override("pressed", _soft(Color("#e6f4f0"), 12, 2))
+	var v := VBoxContainer.new()
+	v.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	v.offset_top = 4
+	v.offset_bottom = -4
+	v.add_theme_constant_override("separation", 0)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	b.add_child(v)
+	var key: String = card[0]
+	if key != "":
+		var c := SubViewportContainer.new()
+		c.custom_minimum_size = Vector2(84, 52)
+		c.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		c.stretch = true
+		c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var vp := SubViewport.new()
+		vp.own_world_3d = true
+		vp.transparent_bg = true
+		vp.msaa_3d = Viewport.MSAA_4X
+		c.add_child(vp)
+		var r3 := Node3D.new()
+		vp.add_child(r3)
+		var we := WorldEnvironment.new()
+		var e2 := Environment.new()
+		e2.background_mode = Environment.BG_CLEAR_COLOR
+		e2.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		e2.ambient_light_color = Color("#c8dcf0")
+		e2.ambient_light_energy = 0.8
+		e2.tonemap_mode = Environment.TONE_MAPPER_ACES
+		we.environment = e2
+		r3.add_child(we)
+		var l := DirectionalLight3D.new()
+		l.light_energy = 1.2
+		l.light_color = Color("#fff4e4")
+		r3.add_child(l)
+		l.look_at_from_position(Vector3(-3, 6, 4), Vector3.ZERO, Vector3.UP)
+		var turn := Node3D.new()
+		r3.add_child(turn)
+		var model := Node3D.new()
+		turn.add_child(model)
+		_build_prop(key, model)
+		var s := float(_size_of(key))
+		model.position = -Vector3(s * 0.5, 0, s * 0.5)
+		var cc := Camera3D.new()
+		cc.fov = 30.0
+		r3.add_child(cc)
+		cc.look_at_from_position(Vector3(1, 0.85, 1).normalized() * (2.3 * s + 0.9), Vector3(0, 0.4 * s, 0), Vector3.UP)
+		thumbs.append(turn)
+		v.add_child(c)
+	else:
+		var lock := _label("Coming soon", 10, Color("#8a9aa0"))
+		lock.custom_minimum_size = Vector2(84, 52)
+		lock.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lock.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		v.add_child(lock)
+	var nm := _label(card[1], 11, Color("#3d4a52"), true)
+	nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(nm)
+	if key != "":
+		b.pressed.connect(_start_placing.bind(key))
+	return b
+
+
+func _toast(s: String) -> void:
+	toast.text = s
+	toast_t = 2.4
+
+
+# ======================================================================
+# Drag-and-pop building
+# ======================================================================
+func _start_placing(key: String) -> void:
+	_close_drawer()
+	_stop_placing()
+	placing = key
+	ghost = Node3D.new()
+	world.add_child(ghost)
+	var inner := Node3D.new()
+	ghost.add_child(inner)
+	_build_prop(key, inner)
+	var gm := StandardMaterial3D.new()
+	gm.albedo_color = Color(0.75, 1.0, 0.9, 0.5)
+	gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	gm.emission_enabled = true
+	gm.emission = Color(0.3, 0.6, 0.5)
+	var stack: Array = [inner]
+	while not stack.is_empty():
+		var nd: Node = stack.pop_back()
+		stack.append_array(nd.get_children())
+		if nd is MeshInstance3D:
+			(nd as MeshInstance3D).material_override = gm
+			(nd as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var s := float(_size_of(key))
+	inner.position = -Vector3(s * 0.5, 0, s * 0.5)
+	var c := _screen_to_cell(get_viewport().get_visible_rect().size * 0.5)
+	_move_ghost(c)
+	place_bar.visible = true
+
+
+func _stop_placing() -> void:
+	placing = ""
+	if ghost:
+		ghost.queue_free()
+		ghost = null
+	if place_bar:
+		place_bar.visible = false
+
+
+func _screen_to_cell(p: Vector2) -> Vector2i:
+	var o := cam.project_ray_origin(p)
+	var d := cam.project_ray_normal(p)
+	if absf(d.y) < 1e-4:
+		return ghost_cell
+	var k := (pad_y - o.y) / d.y
+	var hit := o + d * k
+	return Vector2i(int(floor(hit.x)), int(floor(hit.z)))
+
+
+func _move_ghost(c: Vector2i) -> void:
+	if ghost == null:
+		return
+	ghost_cell = c
+	var s := float(_size_of(placing))
+	var p := Vector3(c.x + s * 0.5, gy(c.x + s * 0.5, c.y + s * 0.5), c.y + s * 0.5)
+	ghost.position = p
+	ghost.position.y += 0.05 + sin(t * 6.0) * 0.02
+
+
+func _place_here() -> void:
+	if ghost == null:
+		return
+	var key := placing
+	var c := ghost_cell
+	_stop_placing()
+	var s := float(_size_of(key))
+	var pivot := Node3D.new()
+	pivot.position = Vector3(c.x + s * 0.5, gy(c.x + s * 0.5, c.y + s * 0.5), c.y + s * 0.5)
+	world.add_child(pivot)
+	var inner := Node3D.new()
+	inner.position = -Vector3(s * 0.5, 0, s * 0.5)
+	pivot.add_child(inner)
+	var rec := _build_prop(key, inner)
+	if not rec.is_empty():
+		# re-base lights/emitters/animation bases into world space
+		for L in rec["lights"]:
+			L["pos"] = pivot.position + inner.position + L["pos"]
+		for i in range(rec["smoke"].size()):
+			rec["smoke"][i] = pivot.position + inner.position + rec["smoke"][i]
+		for i in range(rec["steam"].size()):
+			rec["steam"][i] = pivot.position + inner.position + rec["steam"][i]
+		_keep(rec)
+	pivot.scale = Vector3(0.5, 0.02, 0.5)
+	var tw := create_tween()
+	tw.tween_property(pivot, "scale", Vector3(1.08, 1.2, 1.08), 0.2).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(pivot, "scale", Vector3(0.96, 0.92, 0.96), 0.12).set_trans(Tween.TRANS_SINE)
+	tw.tween_property(pivot, "scale", Vector3.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	for i in range(10):
+		var a := i * TAU / 10.0
+		var sp := Sprite3D.new()
+		sp.texture = puff_tex
+		sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		sp.shaded = false
+		sp.transparent = true
+		sp.pixel_size = 0.007
+		sp.modulate = Color(0.95, 0.92, 0.85, 0.8)
+		sp.position = pivot.position + Vector3(cos(a), 0.05, sin(a)) * (s * 0.45)
+		world.add_child(sp)
+		var dt2 := create_tween().set_parallel(true)
+		dt2.tween_property(sp, "position", sp.position + Vector3(cos(a), 0.25, sin(a)) * 0.5, 0.6).set_ease(Tween.EASE_OUT)
+		dt2.tween_property(sp, "modulate:a", 0.0, 0.6)
+		dt2.tween_property(sp, "pixel_size", 0.013, 0.6)
+		dt2.chain().tween_callback(sp.queue_free)
+	_toast("Built!")
+
+
+# ======================================================================
+# Input
+# ======================================================================
+func _ui_scale() -> float:
+	return get_viewport().get_final_transform().get_scale().x
+
+
+func _world_per_px() -> float:
+	var h := get_viewport().get_visible_rect().size.y
+	return 2.0 * cur_dist * tan(deg_to_rad(cam.fov * 0.5)) / h
+
+
+func _pan_by(screen_delta: Vector2) -> Vector3:
+	var b := cam.global_transform.basis
+	var right := Vector3(b.x.x, 0, b.x.z).normalized()
+	var fwd := Vector3(-b.z.x, 0, -b.z.z).normalized()
+	var k := _world_per_px()
+	var tilt := maxf(sin(cur_pitch), 0.3)
+	return -(right * screen_delta.x * k) + fwd * (screen_delta.y * k / tilt)
+
+
+func _unhandled_input(ev: InputEvent) -> void:
+	if ev is InputEventScreenTouch:
+		if ev.pressed:
+			touches[ev.index] = ev.position
+			moved[ev.index] = 0.0
+			pan_vel = Vector3.ZERO
+			two_prev = []
+			if placing != "" and touches.size() == 1:
+				_move_ghost(_screen_to_cell(ev.position))
+		else:
+			var was_single := touches.size() == 1
+			var tap: bool = was_single and moved.get(ev.index, 0.0) < 8.0
+			touches.erase(ev.index)
+			moved.erase(ev.index)
+			two_prev = []
+			if was_single and placing != "":
+				_move_ghost(_screen_to_cell(ev.position))
+				_place_here()
+			elif tap and drawer_open != "":
+				_close_drawer()
+	elif ev is InputEventScreenDrag:
+		var prev: Vector2 = touches.get(ev.index, ev.position)
+		touches[ev.index] = ev.position
+		moved[ev.index] = moved.get(ev.index, 0.0) + ev.relative.length()
+		if touches.size() >= 2:
+			var ps: Array = touches.values()
+			var a: Vector2 = ps[0]
+			var b2: Vector2 = ps[1]
+			if two_prev.size() == 2:
+				var pa: Vector2 = two_prev[0]
+				var pb: Vector2 = two_prev[1]
+				var v0 := pb - pa
+				var v1 := b2 - a
+				if v0.length() > 4.0 and v1.length() > 4.0:
+					yaw += v0.angle_to(v1)
+					dist *= v0.length() / v1.length()
+				target += _pan_by((a + b2) * 0.5 - (pa + pb) * 0.5)
+			two_prev = [a, b2]
+		elif placing != "":
+			_move_ghost(_screen_to_cell(ev.position))
+		else:
+			var d := _pan_by(ev.position - prev)
+			target += d
+			pan_vel = pan_vel.lerp(d / maxf(get_process_delta_time(), 0.008), 0.35)
+	elif ev is InputEventMouseButton and ev.pressed:
+		if ev.button_index == MOUSE_BUTTON_WHEEL_UP:
+			dist *= 0.9
+		elif ev.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			dist *= 1.1
+	elif ev is InputEventMouseMotion and (ev.button_mask & MOUSE_BUTTON_MASK_RIGHT):
+		yaw -= ev.relative.x * 0.01
+
+
+func _shot(after: float, path: String) -> void:
+	await get_tree().create_timer(after).timeout
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(path)
+	print("SHOT ", path, " draw_calls=", Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
+	get_tree().quit()
+
+
+func _drawer_test() -> void:
+	# open/close every category several times; the old build froze on the 2nd open
+	var start := Engine.get_process_frames()
+	for round_i in range(3):
+		for cat in CATALOG.keys():
+			_open_drawer(cat)
+			for i in range(8):
+				await get_tree().process_frame
+			_close_drawer()
+			for i in range(8):
+				await get_tree().process_frame
+	var frames := Engine.get_process_frames() - start
+	print("DRAWERTEST frames=%d thumbs_alive=%d %s" % [frames, thumbs.size(), "PASS" if frames >= 230 else "FAIL"])
+	get_tree().quit()

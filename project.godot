@@ -7,8 +7,8 @@ config_version=5
 
 config/name="Tidewater"
 config/description="Automate factories on a tidal ocean world."
-config/version="0.3.0"
-run/main_scene="res://lab3d.tscn"
+config/version="0.4.0"
+run/main_scene="res://lab4.tscn"
 config/features=PackedStringArray("4.4", "GL Compatibility")
 config/icon="res://icon.png"
 boot_splash/bg_color=Color(0.0705882, 0.121569, 0.215686, 1)
@@ -30,14 +30,14 @@ pointing/emulate_touch_from_mouse=true
 
 [rendering]
 
+limits/opengl/max_lights_per_object=16
+anti_aliasing/quality/msaa_3d=1
+
 lights_and_shadows/directional_shadow/size=2048
-lights_and_shadows/directional_shadow/soft_shadow_filter_quality=0
-lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile=0
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=2
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile=2
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
-textures/canvas_textures/default_texture_filter=0
 textures/vram_compression/import_etc2_astc=true
-2d/snap/snap_2d_transforms_to_pixel=true
-2d/snap/snap_2d_vertices_to_pixel=true
 environment/defaults/default_clear_color=Color(0.0705882, 0.121569, 0.215686, 1)
