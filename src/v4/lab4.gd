@@ -249,7 +249,7 @@ func _ready() -> void:
 		# screenshot aid: stores holding a bit of everything
 		var nn := 3
 		for it in ITEMS:
-			inv[it] = nn * 7 + 4
+			inv[it] = (nn * 7 + 4) * (37 if _args.has("bigstores") else 1)
 			nn += 5
 		_refresh_goal()
 	if _args.has("stores"):
@@ -2327,6 +2327,7 @@ var stores_btn: Button
 var stores_row: HBoxContainer
 var stores_sheet: PanelContainer
 var stores_grid: GridContainer
+var stores_scroll: ScrollContainer
 var _store_tiles := {}      # item -> [tile, count label]
 
 
@@ -2369,11 +2370,14 @@ func _build_stores() -> void:
 	sv.add_theme_constant_override("separation", 8)
 	stores_sheet.add_child(sv)
 	sv.add_child(_t("title", "Stores"))
+	stores_scroll = ScrollContainer.new()
+	stores_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sv.add_child(stores_scroll)
 	stores_grid = GridContainer.new()
 	stores_grid.columns = 4
 	stores_grid.add_theme_constant_override("h_separation", 6)
 	stores_grid.add_theme_constant_override("v_separation", 6)
-	sv.add_child(stores_grid)
+	stores_scroll.add_child(stores_grid)
 
 
 func _toggle_stores() -> void:
@@ -2413,7 +2417,7 @@ func _refresh_stores() -> void:
 			extra += 1
 	var more := _t("caption", ("+%d more" % extra) if extra > 0 else "")
 	stores_row.add_child(more)
-	stores_btn.custom_minimum_size.x = 24.0 + 54.0 * STORE_QUICK.size() + (28.0 if extra > 0 else 0.0)
+	stores_btn.custom_minimum_size.x = stores_row.get_combined_minimum_size().x + 22.0
 	stores_btn.set_meta("summary", " ".join(summary))
 	if drawer_open != "" and drawer_row != null:
 		for card_b in drawer_row.get_children():
@@ -2449,6 +2453,11 @@ func _refresh_stores() -> void:
 			stores_grid.add_child(tile)
 			_store_tiles[it] = [tile, cl, ic2]
 		(_store_tiles[it][1] as Label).text = str(n2)
+	# fit between the top panels and the bottom bar (scrolls when it can't)
+	var vs := get_viewport().get_visible_rect().size
+	var room := vs.y - (top_panels_bottom() + 8.0) - bar_top - 16.0 - 60.0
+	var want := stores_grid.get_combined_minimum_size()
+	stores_scroll.custom_minimum_size = Vector2(want.x, clampf(want.y, 80.0, maxf(80.0, room)))
 
 
 ## Little drawn icons for stored items.
@@ -3917,6 +3926,8 @@ var info_sheet: PanelContainer
 var info_box: VBoxContainer
 var info_for = null
 var _info_t := 0.0
+var info_title: Label
+var info_close: Button
 
 
 func _build_info_sheet() -> void:
@@ -3933,9 +3944,20 @@ func _build_info_sheet() -> void:
 	info_sheet.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	info_sheet.visible = false
 	ui.add_child(info_sheet)
+	var iv := VBoxContainer.new()
+	iv.add_theme_constant_override("separation", 6)
+	info_sheet.add_child(iv)
+	# the title row and its close button are built once (a refill never eats a tap)
+	var head := _info_row()
+	info_title = _t("title")
+	info_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(info_title)
+	info_close = _round_button(34, placer._ic_x, func(): _close_overlays())
+	head.add_child(info_close)
+	iv.add_child(head)
 	info_box = VBoxContainer.new()
 	info_box.add_theme_constant_override("separation", 6)
-	info_sheet.add_child(info_box)
+	iv.add_child(info_box)
 
 
 func _open_info(e: Dictionary) -> void:
@@ -3970,13 +3992,7 @@ func _fill_info() -> void:
 	for c in info_box.get_children():
 		info_box.remove_child(c)
 		c.queue_free()
-	var head := _info_row()
-	var title := _t("title", NAMES.get(e["key"], e["key"].capitalize()))
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	head.add_child(title)
-	var close := _round_button(34, placer._ic_x, func(): _close_overlays())
-	head.add_child(close)
-	info_box.add_child(head)
+	info_title.text = NAMES.get(e["key"], e["key"].capitalize())
 	if factory.is_machine(e):
 		var srow := _info_row()
 		var dot := Control.new()
@@ -4015,7 +4031,9 @@ func _fill_info() -> void:
 			info_box.add_child(_t("body", factory.mill_text(e)))
 			info_box.add_child(_t("small", "More power the higher the tide: full at high water, 40% at low."))
 		_:
-			for ri in factory.recipes_info(e):
+			if not FX.RECIPES.has(e["key"]):
+				info_box.add_child(_t("small", "Nothing - it's not a machine"))
+			for ri in (factory.recipes_info(e) if FX.RECIPES.has(e["key"]) else []):
 				var rr: Dictionary = ri["r"]
 				var row := _info_row()
 				_items_row(row, rr["in"], not ri["ok"])
@@ -5899,6 +5917,27 @@ func _harbor_test() -> void:
 	print("HARBOR lantern goods after %d s: %s" % [int(t4), {"plates": inv.get("iron_plate", 0), "wire": inv.get("wire", 0), "bricks": inv.get("brick", 0), "planks": inv.get("plank", 0)}])
 	await _press(ship_btn)
 	res["lantern"] = goal_i == 4
+	# every kind of machine's info sheet, opened with a real tap, refilled a couple of times
+	var kinds_ok := true
+	for ek in ["miner", "woodcutter", "smelter", "constructor", "sawmill", "tidemill"]:
+		var ee = _first(ek)
+		if ee == null:
+			kinds_ok = false
+			continue
+		target = Vector3(ee["pos"].x, pad_y, ee["pos"].y + 2.0)
+		for i in range(20):
+			await get_tree().process_frame
+		_select("building", ee, Vector3(ee["pos"].x, ee["y"] + 1.0, ee["pos"].y))
+		await _press(info_btn)
+		var opened: bool = info_sheet.visible and info_for == ee
+		for i in range(40):
+			await get_tree().process_frame
+		kinds_ok = kinds_ok and opened and info_sheet.visible
+		if not opened:
+			print("info sheet did not open for ", ek)
+		_close_overlays()
+		_deselect()
+	res["info_sheet_every_machine"] = kinds_ok
 	var ok := true
 	for k in res:
 		ok = ok and res[k]
@@ -5917,9 +5956,18 @@ func _ui_test() -> void:
 	res["tool_closes_stores"] = not stores_sheet.visible and placer.active
 	placer.cancel()
 	var hub = _first("hub")
-	_select("building", hub, Vector3(hub["pos"].x, hub["y"] + 1.0, hub["pos"].y))
-	_open_info(hub)
+	var kz := _build_placed("smelter", (hub["pos"] as Vector2) + Vector2(-5, 5), 0.0, pad_y, false)
+	_select("building", kz, Vector3(kz["pos"].x, kz["y"] + 1.0, kz["pos"].y))
+	_open_info(kz)
 	res["info_opens"] = info_sheet.visible
+	var x_before := info_close
+	for i in range(45):
+		await get_tree().process_frame   # a refill or two
+	res["close_survives_refill"] = x_before == info_close and is_instance_valid(info_close)
+	await _press(info_close)
+	res["close_works"] = not info_sheet.visible
+	_select("building", kz, Vector3(kz["pos"].x, kz["y"] + 1.0, kz["pos"].y))
+	_open_info(kz)
 	_open_drawer("extract")
 	res["drawer_closes_info"] = not info_sheet.visible
 	_close_drawer()
