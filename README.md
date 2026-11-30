@@ -8,7 +8,7 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.8 Cozy Lab (portrait)
+## Current build: v0.9 Cozy Lab (portrait)
 
 The APK opens a **Cozy Lab** diorama that sets the new art direction: soft, painterly 3D in the
 spirit of cozy builders. Smooth rounded shapes, warm golden light with soft shadows, lush
@@ -35,13 +35,16 @@ Tap one, or swipe up on it, to float up a row of cards with spinning 3D previews
 **Build feel demo:** tap a card, drag the glowing ghost where you want it, lift your finger, and the
 building pops up with a bounce and a puff of dust.
 
-**Conveyors:** Logistics, then Conveyor. Slide to the start (latches onto a machine's output hood),
-tap Next, slide to the end (latches onto an input hood), tap the check. Belts are **right-angled** by
-default: straight out, rounded 90-degree corners, straight in (L, Z and U shapes). The Square/Curved
-button switches to smooth curves. If two ports aren't at right angles (say, a machine turned 15
-degrees) the belt automatically takes the smoothest path it can. Every machine has framed **input and
-output hoods** with arrows (green out, blue in). Tap a building to move or rotate it and its belts
-re-route; tap a belt to remove it.
+**Conveyors:** Logistics, then Conveyor. Green rings mark free outputs (and loose belt ends), blue
+rings free inputs. **Drag** from an output to an input and lift your finger: the belt stays as a
+preview. Drag either **round end** to adjust it, **tap the belt** (or the flip button) to swap which way
+the corner goes, then tap the **check** to build. Dragging from an input draws backwards, and dragging
+from a loose belt end continues that line. The bin throws the preview away; two fingers always move the
+camera and never draw. Belts are **right-angled** by default (straight out, rounded 90-degree corners,
+straight in: L, Z and U shapes); the Square/Curved button switches to smooth curves, and ports that
+aren't at right angles get the smoothest path that fits. Every machine has framed **input and output
+hoods** with arrows (green out, blue in). Tap a building to move or rotate it and its belts re-route;
+tap a belt to remove it.
 
 **Graphics:** a single smooth mode (no MSAA, lighter grass and shadows).
 

@@ -181,11 +181,7 @@ func _ready() -> void:
 				_move_placed(e, Vector2(9, 7), 0.0, pad_y)
 	if _args.has("drawshot"):
 		_start_belt()
-		belt_tool.a_raw = Vector2(16.5, 12.5)
-		belt_tool._update()
-		belt_tool.next_or_build()
-		belt_tool.b_raw = Vector2(15.1, 6.0)
-		belt_tool._update()
+		belt_tool.draw_between(Vector2(16.5, 12.5), Vector2(15.1, 6.0))
 	if _args.has("buildshot"):
 		_build_shot()
 	if _args.has("shot"):
@@ -1733,9 +1729,10 @@ func port_taken(entry: Dictionary, i: int) -> bool:
 
 
 # --- belts ----------------------------------------------------------------
-var belts := []   # {a, da, ya, la, b, db, yb, lb, pts, mesh, items, len, obs}
+var belts := []   # {id, a, da, ya, la, b, db, yb, lb, from, pts, mesh, items, len, obs}
 var belt_bar: Control
 var selected_belt = null
+var _next_belt_id := 1
 
 
 func _link_belt(ea: Dictionary, pa: int, eb: Dictionary, pb: int) -> void:
@@ -1746,7 +1743,9 @@ func _link_belt(ea: Dictionary, pa: int, eb: Dictionary, pb: int) -> void:
 
 
 func _build_belt(a: Vector2, da: Vector2, ya: float, la, b: Vector2, db: Vector2, yb: float, lb, pts: Array, carry: String = "", square: bool = true) -> Dictionary:
-	var bl := {"a": a, "da": da, "ya": ya, "la": la, "b": b, "db": db, "yb": yb, "lb": lb, "items": [], "carry": carry, "square": square}
+	var bl := {"id": _next_belt_id, "a": a, "da": da, "ya": ya, "la": la, "b": b, "db": db, "yb": yb, "lb": lb,
+		"from": -1, "items": [], "carry": carry, "square": square}
+	_next_belt_id += 1
 	belts.append(bl)
 	_belt_geometry(bl, pts)
 	return bl
@@ -1820,6 +1819,9 @@ func _reroute_belt(bl: Dictionary) -> void:
 
 func _remove_belt(bl: Dictionary) -> void:
 	belts.erase(bl)
+	for o in belts:
+		if o.get("from", -1) == bl["id"]:
+			o["from"] = -1
 	for o in bl["obs"]:
 		obstacles.erase(o)
 	for it in bl["items"]:
@@ -2458,7 +2460,7 @@ func _belt_test() -> void:
 	placer.cancel()
 	res["grass_back_old"] = occ_img.get_pixel(9 * OCC_RES, int(9.6 * OCC_RES)).r < 0.5
 	res["no_grass_new"] = occ_img.get_pixel(9 * OCC_RES, 7 * OCC_RES).r > 0.5
-	# 4) pinch while drawing a belt leaves the end where it was
+	# 4) the conveyor tool: rings only on ports a new belt can use
 	_start_belt()
 	var free_ports := 0
 	for e in placed:
@@ -2466,75 +2468,182 @@ func _belt_test() -> void:
 			if not port_taken(e, i):
 				free_ports += 1
 	res["rings_only_free_ports"] = belt_tool.port_markers.size() == free_ports and free_ports == 3
-	belt_tool.a_raw = Vector2(13.75, 10.5)
-	belt_tool._update()
-	var a0: Vector2 = belt_tool.a
-	var c := Vector2(150, 190)
-	await _touch_ev(0, c, true)
-	await _drag_ev([[0, c, c + Vector2(14, 0)]])
-	await _touch_ev(1, c + Vector2(60, 0), true)
-	await _drag_ev([[0, c + Vector2(14, 0), c + Vector2(-40, 0)], [1, c + Vector2(60, 0), c + Vector2(120, 0)]])
-	await _touch_ev(1, c + Vector2(120, 0), false)
-	await _touch_ev(0, c + Vector2(-40, 0), false)
-	res["pinch_keeps_belt_end"] = belt_tool.a.distance_to(a0) < 0.001
-	# 4a) a free belt to a diagonal target: first and last legs on the grid, 90 degrees apart
 	belt_tool.end()
+	# 5) a drill and a kiln of our own on open ground, joined by a finger drag
+	var spot := _free_pair()
+	res["pair_spot"] = spot.x > 0
+	var mi := _build_placed("miner", spot, 0.0, gy(spot.x, spot.y), false)
+	var ks := spot + Vector2(3.5, 0.5)
+	var ki := _build_placed("smelter", ks, 0.0, gy(ks.x, ks.y), false)
+	var p_out: Dictionary = ports_of(mi)[0]
+	var p_in: Dictionary = ports_of(ki)[0]
+	var mid2: Vector2 = (spot + ks) * 0.5
+	target = Vector3(mid2.x, pad_y, mid2.y)
+	dist = 18.0
+	for i in range(45):
+		await get_tree().process_frame
 	_start_belt()
-	belt_tool.a_raw = Vector2(14.0, 11.0)
-	belt_tool._update()
-	belt_tool.next_or_build()
-	belt_tool.b_raw = Vector2(15.5, 12.5)
-	belt_tool._update()
+	var nb0 := belts.size()
+	var s_out := cam.unproject_position(Vector3(p_out["pos"].x, p_out["y"], p_out["pos"].y))
+	var s_in := cam.unproject_position(Vector3(p_in["pos"].x, p_in["y"], p_in["pos"].y))
+	await _touch_ev(0, s_out, true)
+	await _drag_ev([[0, s_out, s_in]])
+	res["drag_shows_live"] = belt_tool.phase == "drawing" and belt_tool.b_link != null and belt_tool.preview.visible
+	await _touch_ev(0, s_in, false)
+	res["lift_leaves_preview"] = belt_tool.phase == "edit" and belts.size() == nb0 and belt_tool.a_link != null and belt_tool.b_link != null
+	res["port_to_port_square"] = belt_tool.route_mode == "square" and belt_tool.state != 2
+	if not res["lift_leaves_preview"]:
+		print("drag debug phase=", belt_tool.phase, " a=", belt_tool.a, " b=", belt_tool.b, " la=", belt_tool.a_link, " lb=", belt_tool.b_link, " out=", p_out["pos"], " in=", p_in["pos"])
+	# drag the end handle away: it lets go of the input; drag it back: it latches again
+	var hb = belt_tool._end_screen("b")
+	var off: Vector2 = hb + Vector2(0, 60)
+	await _touch_ev(0, hb, true)
+	await _drag_ev([[0, hb, off]])
+	await _touch_ev(0, off, false)
+	res["handle_moves_end"] = belt_tool.phase == "edit" and belt_tool.b_link == null and belt_tool.b.distance_to(p_in["pos"]) > 0.5
+	var hb2 = belt_tool._end_screen("b")
+	await _touch_ev(0, hb2, true)
+	await _drag_ev([[0, hb2, s_in]])
+	await _touch_ev(0, s_in, false)
+	res["handle_relatches"] = belt_tool.b_link != null and belt_tool.b.distance_to(p_in["pos"]) < 0.001
+	# grabbing an end and then adding a second finger (to zoom) puts the end back
+	var hb3 = belt_tool._end_screen("b")
+	await _touch_ev(0, hb3, true)
+	await _drag_ev([[0, hb3, hb3 + Vector2(-50, 30)]])
+	await _touch_ev(1, hb3 + Vector2(60, -40), true)
+	await _drag_ev([[0, hb3 + Vector2(-50, 30), hb3 + Vector2(-70, 40)], [1, hb3 + Vector2(60, -40), hb3 + Vector2(90, -60)]])
+	await _touch_ev(1, hb3 + Vector2(90, -60), false)
+	await _touch_ev(0, hb3 + Vector2(-70, 40), false)
+	res["pinch_keeps_belt_end"] = belt_tool.phase == "edit" and belt_tool.b_link != null and belt_tool.b.distance_to(p_in["pos"]) < 0.001
+	# the check builds it, plugged in at both ends
+	belt_tool.build()
+	var built: Dictionary = belts[belts.size() - 1]
+	res["check_builds_linked"] = belts.size() == nb0 + 1 and built["la"] != null and built["la"]["id"] == mi["id"] and built["lb"] != null and built["lb"]["id"] == ki["id"]
+	res["tool_stays_open"] = belt_tool.active and belt_tool.phase == "idle"
+	# a second finger mid-draw drops the half-drawn belt (that gesture is for the camera)
+	var p_out2: Dictionary = ports_of(ki)[1]
+	var s_o2 := cam.unproject_position(Vector3(p_out2["pos"].x, p_out2["y"], p_out2["pos"].y))
+	await _touch_ev(0, s_o2, true)
+	await _drag_ev([[0, s_o2, s_o2 + Vector2(50, 10)]])
+	res["drawing_started"] = belt_tool.phase == "drawing"
+	await _touch_ev(1, s_o2 + Vector2(90, 40), true)
+	await _drag_ev([[0, s_o2 + Vector2(50, 10), s_o2 + Vector2(20, 10)], [1, s_o2 + Vector2(90, 40), s_o2 + Vector2(130, 40)]])
+	await _touch_ev(1, s_o2 + Vector2(130, 40), false)
+	await _touch_ev(0, s_o2 + Vector2(20, 10), false)
+	res["pinch_cancels_draw"] = belt_tool.phase == "idle" and belts.size() == nb0 + 1 and not belt_tool.preview.visible
+	# with a preview waiting, a drag that starts on a free port draws a new belt from there
+	for i in range(40):
+		await get_tree().process_frame
+	belt_tool.draw_between(Vector2(14.0, 11.0), Vector2(15.5, 11.0))
+	var s_o3 := cam.unproject_position(Vector3(p_out2["pos"].x, p_out2["y"], p_out2["pos"].y))
+	await _touch_ev(0, s_o3, true)
+	await _drag_ev([[0, s_o3, s_o3 + Vector2(60, 0)]])
+	res["redraw_from_port"] = belt_tool.phase == "drawing" and belt_tool.a_link != null and belt_tool.a_link["id"] == ki["id"]
+	await _touch_ev(0, s_o3 + Vector2(60, 0), false)
+	belt_tool._discard()
+	# dragging from an input draws backwards: the input stays, the finger is the start
+	var hub_e = null
+	for e in placed:
+		if e["key"] == "hub":
+			hub_e = e
+	var hp: Dictionary = ports_of(hub_e)[4]
+	belt_tool.draw_between(hp["pos"], hp["pos"] + Vector2(0, -2.0))
+	res["drag_from_input"] = belt_tool.phase == "edit" and belt_tool.b_link != null and belt_tool.b_link["id"] == hub_e["id"] and belt_tool.a.distance_to(hp["pos"] + Vector2(0, -2.0)) < 0.2
+	belt_tool._discard()
+	# 6) a free belt to a diagonal target: an L (first and last legs on the grid, 90 degrees apart)
+	belt_tool.draw_between(Vector2(14.0, 11.0), Vector2(15.5, 12.5))
 	var tp: Array = belt_tool.pts
 	var f0 := Vector2(tp[1].x - tp[0].x, tp[1].z - tp[0].z).normalized()
 	var f1 := Vector2(tp[tp.size() - 1].x - tp[tp.size() - 2].x, tp[tp.size() - 1].z - tp[tp.size() - 2].z).normalized()
 	var axis_ok := (absf(f0.x) > 0.99 or absf(f0.y) > 0.99) and (absf(f1.x) > 0.99 or absf(f1.y) > 0.99)
 	res["diagonal_is_L"] = belt_tool.state != 2 and axis_ok and absf(f0.dot(f1)) < 0.02
-	# 4b) free starts work in every direction and leave toward the end
+	# flipping swaps which way the corner goes
+	belt_tool.flip_corner()
+	var tq: Array = belt_tool.pts
+	var g0 := Vector2(tq[1].x - tq[0].x, tq[1].z - tq[0].z).normalized()
+	res["flip_changes_corner"] = belt_tool.options.size() >= 2 and absf(g0.dot(f0)) < 0.02 and belt_tool.state != 2
+	# tapping the belt itself flips it back
+	var mid_pt: Vector3 = tq[tq.size() / 2]
+	var s_mid := cam.unproject_position(mid_pt + Vector3(0, 0.1, 0))
+	target = Vector3(mid_pt.x, pad_y, mid_pt.z)
+	for i in range(30):
+		await get_tree().process_frame
+	s_mid = cam.unproject_position(mid_pt + Vector3(0, 0.1, 0))
+	await _touch_ev(0, s_mid, true)
+	await _touch_ev(0, s_mid, false)
+	var tr: Array = belt_tool.pts
+	var h0 := Vector2(tr[1].x - tr[0].x, tr[1].z - tr[0].z).normalized()
+	res["tap_flips"] = h0.dot(f0) > 0.99
+	belt_tool._discard()
+	# free starts work in every direction and leave toward the end
 	var dirs_ok := true
 	for d in [Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1), Vector2(1, 0)]:
-		belt_tool.end()
-		_start_belt()
-		belt_tool.a_raw = Vector2(14.0, 11.0)
-		belt_tool._update()
-		belt_tool.next_or_build()
-		belt_tool.b_raw = Vector2(14.0, 11.0) + d * 1.75
-		belt_tool._update()
-		var p0: Vector3 = belt_tool.pts[0]
-		var p1: Vector3 = belt_tool.pts[1]
-		var first := Vector2(p1.x - p0.x, p1.z - p0.z).normalized()
-		var good: bool = belt_tool.state != 2 and first.dot(d) > 0.9
-		if not good:
-			print("dir fail ", d, " state=", belt_tool.state, " why=", belt_tool.why, " first=", first)
+		belt_tool.draw_between(Vector2(14.0, 11.0), Vector2(14.0, 11.0) + d * 1.75)
+		var good: bool = belt_tool.pts.size() > 1
+		if good:
+			var p0: Vector3 = belt_tool.pts[0]
+			var p1: Vector3 = belt_tool.pts[1]
+			var first := Vector2(p1.x - p0.x, p1.z - p0.z).normalized()
+			good = belt_tool.state != 2 and first.dot(d) > 0.9
+			if not good:
+				print("dir fail ", d, " state=", belt_tool.state, " why=", belt_tool.why, " first=", first)
 		dirs_ok = dirs_ok and good
+		belt_tool._discard()
 	res["free_start_any_direction"] = dirs_ok
-	belt_tool.end()
-	_start_belt()
-	belt_tool.a_raw = Vector2(13.75, 10.5)
-	belt_tool._update()
-	# 5) draw a free belt and build it
-	belt_tool.next_or_build()
-	belt_tool.b_raw = Vector2(15.75, 10.75)
-	belt_tool._update()
-	res["draw_valid"] = belt_tool.state != 2
+	# 7) a free belt, then keep going from its loose end
 	var before := belts.size()
-	belt_tool.next_or_build()
-	belt_tool.end()
+	belt_tool.draw_between(Vector2(13.75, 10.5), Vector2(15.75, 10.5))
+	res["draw_valid"] = belt_tool.phase == "edit" and belt_tool.state != 2
+	belt_tool.build()
 	res["belt_built"] = belts.size() == before + 1
-	# 6) tap it and remove it
-	var nb: Dictionary = belts[belts.size() - 1]
+	var first_bl: Dictionary = belts[belts.size() - 1]
+	var ringed := false
+	for m in belt_tool.port_markers:
+		if Vector2(m.position.x, m.position.z).distance_to(first_bl["b"]) < 0.01:
+			ringed = true
+	res["loose_end_ringed"] = ringed
+	belt_tool.draw_between(first_bl["b"] + Vector2(0.1, 0.05), Vector2(16.75, 11.75))
+	res["continues_from_end"] = belt_tool.a_from == first_bl and belt_tool.a.distance_to(first_bl["b"]) < 0.001
+	belt_tool.build()
+	var second_bl: Dictionary = belts[belts.size() - 1]
+	res["chained"] = belts.size() == before + 2 and second_bl["from"] == first_bl["id"]
+	belt_tool.end()
+	# 8) tap a belt and remove it
+	var nb: Dictionary = second_bl
 	var mid: Vector3 = nb["pts"][nb["pts"].size() / 2]
 	await _tap_world(mid + Vector3(0, 0.1, 0))
 	res["tap_selects_belt"] = selected_belt == nb
 	if selected_belt != null:
 		_remove_belt(selected_belt)
 		_close_belt_bar()
-	res["belt_removed"] = belts.size() == before
+	res["belt_removed"] = belts.size() == before + 1 and first_bl["id"] not in belts.map(func(x): return x["from"])
 	var ok := true
 	for k in res:
 		ok = ok and res[k]
 	print("BELTTEST ", res, " ", "PASS" if ok else "FAIL")
 	get_tree().quit()
+
+
+## Open ground for a 1x1 drill with a 2x2 kiln 3.5 tiles east of it.
+func _free_pair() -> Vector2:
+	for j in range(3, 20):
+		for i in range(3, 17):
+			var p := Vector2(i + 0.5, j + 0.5)
+			var ok := true
+			for kp in [["miner", p], ["smelter", p + Vector2(3.5, 0.5)]]:
+				placer.begin(kp[0])
+				placer.raw = kp[1]
+				placer._update()
+				ok = ok and placer.state == placer.OK and placer.pos.distance_to(kp[1]) < 0.01
+				placer.cancel()
+			if ok:
+				# and the strip between them is clear too
+				for o in obstacles:
+					if placer.obb_overlap(p + Vector2(2.0, 0.25), Vector2(1.6, 0.8), 0.0, o["pos"], o["half"], o["rot"]):
+						ok = false
+			if ok:
+				return p
+	return Vector2(-1, -1)
 
 
 ## First and last legs leave/arrive straight along the port directions.

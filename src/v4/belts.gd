@@ -1,7 +1,7 @@
 extends Node
-## Conveyor belts as free curves between two ends (Satisfactory-style), and a
-## mobile drawing tool that follows the placer's rules: trackpad drag, tap to
-## jump, snap to machine ports, green/yellow/red, nothing built until ✓.
+## Conveyor belts (right-angled by default, Satisfactory-style) and the mobile
+## drawing tool: drag from port to port, adjust either end, flip the corner,
+## green/yellow/red like placing, nothing built until the check.
 
 const Kit = preload("res://src/v4/kit.gd")
 const P4 = preload("res://src/v4/props4.gd")
@@ -377,33 +377,48 @@ static func obstacles_for(pts: Array) -> Array:
 	return out
 
 
+
 # ---------------------------------------------------------------------------
-# Drawing tool
+# Drawing tool: drag from an output (or anywhere) to where the belt should go.
+# Lifting leaves a preview with a round handle on each end: drag either one to
+# adjust, tap the belt to flip its corner, then the check builds it. Dragging
+# from an input draws backwards. Loose belt ends work as starts, so a line can
+# be continued. Two fingers always move the camera and never draw.
 # ---------------------------------------------------------------------------
+const HANDLE_PX := 30.0      # how close (screen px) a touch must be to grab an end
+const FINGER_PX := 24.0      # ports latch from at least this far on screen, at any zoom
+
 var game
 var active := false
-var step := "start"           # "start" then "end"
-var a := Vector2.ZERO         # start (snapped)
-var a_raw := Vector2.ZERO
-var a_dir := Vector2(1, 0)
+var phase := "idle"          # idle (nothing drawn) | drawing (finger down) | edit (preview waits for the check)
+var drag := ""               # "" | pending | a | b | pan
+var multi := false
+var _moved := 0.0
+var _down := Vector2.ZERO
+var _saved := {}
+
+# The two ends. *_fix is the heading a port or loose belt end forces (zero = free).
+var a := Vector2.ZERO
 var a_y := 0.0
-var a_link = null             # {entry, port}
+var a_fix := Vector2.ZERO
+var a_link = null            # {id, port} of a machine output
+var a_from = null            # the belt this one continues from
 var b := Vector2.ZERO
-var b_raw := Vector2.ZERO
-var b_dir := Vector2(1, 0)
 var b_y := 0.0
-var b_link = null
-var state := 0                # 0 ok, 1 touching, 2 blocked
-var why := ""
-var snap_grid := true
-var square := true            # right-angle routing (Satisfactory-style); off = smooth curve
+var b_fix := Vector2.ZERO
+var b_link = null            # {id, port} of a machine input
+# the chosen route
+var a_dir := Vector2(1, 0)
+var b_dir := Vector2(1, 0)
 var pts := []
 var route_mode := "square"
-var multi := false
-var _drag_moved := 0.0
-var _raw_at_touch := Vector2.ZERO
-var chain_continue := false   # the next start continues from the last belt end
-var last_belt = null          # the belt this segment continues from (not an obstacle to itself)
+var options := []            # every right-angle shape that fits, best first
+var opt_i := 0
+var pref := []               # [da, db] the player flipped to (kept while adjusting)
+var state := 0               # 0 ok, 1 touching, 2 blocked
+var why := ""
+var square := true           # right-angle routing (Satisfactory-style); off = smooth curve
+var snap_grid := true
 
 var preview: MeshInstance3D
 var preview_mesh: ImmediateMesh
@@ -412,9 +427,12 @@ var marker_a: MeshInstance3D
 var marker_b: MeshInstance3D
 var port_markers := []
 var bar: Control
-var next_btn: Button
+var close_btn: Button
 var snap_btn: Button
+var flip_btn: Button
+var build_btn: Button
 var hint: Label
+var overlay: Control
 
 
 func setup(g) -> void:
@@ -431,8 +449,8 @@ func setup(g) -> void:
 	preview.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	preview.visible = false
 	game.world.add_child(preview)
-	marker_a = _ring(Color("#5fd3a0"), 0.22)
-	marker_b = _ring(Color("#ffd166"), 0.22)
+	marker_a = _ring(Color("#5fd3a0"), 0.2)
+	marker_b = _ring(Color("#ffd166"), 0.2)
 	_build_ui()
 
 
@@ -456,30 +474,42 @@ func _ring(col: Color, r: float) -> MeshInstance3D:
 
 func begin() -> void:
 	active = true
-	step = "start"
-	chain_continue = false
-	last_belt = null
-	a_link = null
-	b_link = null
-	var hit: Vector3 = game._screen_to_ground(game.get_viewport().get_visible_rect().size * Vector2(0.5, 0.45))
-	a_raw = Vector2(hit.x, hit.z)
-	a_dir = Vector2(1, 0)
+	_discard()
 	bar.visible = true
 	hint.visible = true
-	marker_a.visible = true
+	overlay.visible = true
 	_show_ports(true)
-	_update()
+	_refresh_ui()
 
 
 func end() -> void:
 	active = false
+	phase = "idle"
+	drag = ""
 	preview.visible = false
 	marker_a.visible = false
 	marker_b.visible = false
 	bar.visible = false
 	hint.visible = false
+	overlay.visible = false
 	_show_ports(false)
 	game._placing_changed(false)
+
+
+## Throw the preview away and wait for the next drag.
+func _discard() -> void:
+	phase = "idle"
+	drag = ""
+	pts = []
+	options = []
+	pref = []
+	a_link = null
+	a_from = null
+	b_link = null
+	preview.visible = false
+	marker_a.visible = false
+	marker_b.visible = false
+	_refresh_ui()
 
 
 func _show_ports(on: bool) -> void:
@@ -499,91 +529,216 @@ func _show_ports(on: bool) -> void:
 			m.position = Vector3(pw["pos"].x, pw["y"] + 0.13, pw["pos"].y)
 			m.visible = true
 			port_markers.append(m)
+	for bl in loose_ends():
+		var m2 := _ring(Color("#5fd3a0"), 0.16)
+		m2.position = Vector3(bl["b"].x, bl["yb"] + 0.16, bl["b"].y)
+		m2.visible = true
+		port_markers.append(m2)
 
 
-## Nearest port of the wanted kind within reach, as {pos, dir, y, link}.
-func _snap_port(p: Vector2, want: String) -> Variant:
-	var best := SNAP_PORT
-	var hit = null
+## Belts whose end is in the open and that nothing continues from yet.
+func loose_ends() -> Array:
+	var out := []
+	for bl in game.belts:
+		if bl["lb"] != null:
+			continue
+		var cont := false
+		for o in game.belts:
+			if o.get("from", -1) == bl.get("id", -2):
+				cont = true
+				break
+		if not cont:
+			out.append(bl)
+	return out
+
+
+func _snap_radius() -> float:
+	return maxf(SNAP_PORT, FINGER_PX * game._world_per_px())
+
+
+## What an end latches onto at p: a free port of the right kind, a loose belt
+## end (starts only), or else the quarter-tile grid.
+func _snap_end(p: Vector2, which: String) -> Dictionary:
+	var best := _snap_radius()
+	var hit := {}
+	var want := "out" if which == "a" else "in"
 	for e in game.placed:
 		var ports: Array = game.ports_of(e)
 		for i in range(ports.size()):
 			var pw: Dictionary = ports[i]
-			if pw["kind"] != want:
-				continue
-			if game.port_taken(e, i):
+			if pw["kind"] != want or game.port_taken(e, i):
 				continue
 			var d: float = (pw["pos"] as Vector2).distance_to(p)
 			if d < best:
 				best = d
-				hit = {"pos": pw["pos"], "dir": pw["dir"], "y": pw["y"], "link": {"id": e["id"], "port": i}}
+				var dir: Vector2 = pw["dir"] if which == "a" else -(pw["dir"] as Vector2)
+				hit = {"pos": pw["pos"], "y": pw["y"], "dir": dir, "link": {"id": e["id"], "port": i}, "from": null}
+	if which == "a":
+		for bl in loose_ends():
+			var d2: float = (bl["b"] as Vector2).distance_to(p)
+			if d2 < best:
+				best = d2
+				hit = {"pos": bl["b"], "y": bl["yb"], "dir": (bl["db"] as Vector2).normalized(), "link": null, "from": bl}
+	if hit.is_empty():
+		var g: Vector2 = (p / 0.25).round() * 0.25 if snap_grid else p
+		hit = {"pos": g, "y": game.gy(g.x, g.y), "dir": Vector2.ZERO, "link": null, "from": null}
 	return hit
 
 
-func _update() -> void:
-	if not active:
-		return
-	# start
-	if step == "start":
-		var sp = _snap_port(a_raw, "out")
-		if sp != null:
-			a = sp["pos"]
-			a_dir = sp["dir"]
-			a_y = sp["y"]
-			a_link = sp["link"]
-		elif not chain_continue:
-			a = (a_raw / 0.25).round() * 0.25 if snap_grid else a_raw
-			a_y = game.gy(a.x, a.y)
-			a_link = null
-		marker_a.position = Vector3(a.x, a_y + 0.14, a.y)
-		preview.visible = false
-		marker_b.visible = false
-		hint.text = "Slide to where the belt starts, then tap Next" if sp == null else "Starts at a machine output"
-		if sp == null and _near_taken(a_raw, "out"):
-			hint.text = "That output already has a belt - tap the belt to remove it first"
-		next_btn.get_meta("icon").queue_redraw()
-		return
-	# end
-	var ep = _snap_port(b_raw, "in")
-	if a_link == null and not chain_continue:
-		# a free start picks its heading: square mode lines up with the end
-		# port (or the world grid); curve mode just points at the end
-		var target_p: Vector2 = ep["pos"] if ep != null else b_raw
-		var to_end := target_p - a
-		if to_end.length() > 0.05:
-			if square:
-				var axes := [Vector2(1, 0), Vector2(0, 1), Vector2(-1, 0), Vector2(0, -1)]
-				if ep != null:
-					var dd: Vector2 = -(ep["dir"] as Vector2)
-					axes = [dd, Vector2(-dd.y, dd.x), -dd, Vector2(dd.y, -dd.x)]
-				var best := -2.0
-				for ax in axes:
-					var sc: float = (ax as Vector2).dot(to_end.normalized())
-					if sc > best:
-						best = sc
-						a_dir = ax
-			else:
-				a_dir = to_end.normalized()
-	if ep != null:
-		b = ep["pos"]
-		b_dir = -(ep["dir"] as Vector2)
-		b_y = ep["y"]
-		b_link = ep["link"]
+func _set_end(which: String, s: Dictionary) -> void:
+	if which == "a":
+		a = s["pos"]
+		a_y = s["y"]
+		a_fix = s["dir"]
+		a_link = s["link"]
+		a_from = s["from"]
 	else:
-		b = (b_raw / 0.25).round() * 0.25 if snap_grid else b_raw
-		b_y = game.gy(b.x, b.y)
-		b_link = null
-	marker_b.visible = true
-	marker_b.position = Vector3(b.x, b_y + 0.14, b.y)
-	var r := route(game, a, a_dir, a_y, b, b_dir, b_y, square, b_link != null)
-	pts = r["pts"]
-	b_dir = r["db"]
-	route_mode = r["mode"]
+		b = s["pos"]
+		b_y = s["y"]
+		b_fix = s["dir"]
+		b_link = s["link"]
+
+
+func _snapshot() -> Dictionary:
+	return {"a": a, "a_y": a_y, "a_fix": a_fix, "a_link": a_link, "a_from": a_from,
+		"b": b, "b_y": b_y, "b_fix": b_fix, "b_link": b_link}
+
+
+func _restore(s: Dictionary) -> void:
+	if s.is_empty():
+		return
+	a = s["a"]
+	a_y = s["a_y"]
+	a_fix = s["a_fix"]
+	a_link = s["a_link"]
+	a_from = s["a_from"]
+	b = s["b"]
+	b_y = s["b_y"]
+	b_fix = s["b_fix"]
+	b_link = s["b_link"]
+
+
+## Start drawing at ground point p. On an input, the finger moves the start
+## instead (drawing backwards); otherwise the start stays and the finger is the end.
+func _start_draw(p: Vector2) -> void:
+	var sa := _snap_end(p, "a")
+	var sb := _snap_end(p, "b")
+	var da := INF if (sa["link"] == null and sa["from"] == null) else (sa["pos"] as Vector2).distance_to(p)
+	var db := INF if sb["link"] == null else (sb["pos"] as Vector2).distance_to(p)
+	pref = []
+	opt_i = 0
+	if db < da:
+		_set_end("b", sb)
+		_set_end("a", {"pos": sb["pos"], "y": sb["y"], "dir": Vector2.ZERO, "link": null, "from": null})
+		drag = "a"
+	else:
+		_set_end("a", sa)
+		_set_end("b", {"pos": sa["pos"], "y": sa["y"], "dir": Vector2.ZERO, "link": null, "from": null})
+		drag = "b"
+		if sa["link"] == null and sa["from"] == null and _near_taken(p, "out"):
+			game._toast("That output already has a belt - tap the belt to remove it first")
+	phase = "drawing"
+	_recompute()
+
+
+func _move_end(which: String, p: Vector2) -> void:
+	_set_end(which, _snap_end(p, which))
+	_recompute()
+
+
+## Draw a belt from p to q in one go (same rules as a finger drag), leaving the preview.
+func draw_between(p: Vector2, q: Vector2) -> void:
+	_start_draw(p)
+	_move_end(drag, q)
+	drag = ""
+	if pts.size() < 2 or length_of(pts) < MIN_LEN:
+		_discard()
+	else:
+		phase = "edit"
+	_refresh_ui()
+
+
+# ---------------------------------------------------------------------------
+# Routing choices
+# ---------------------------------------------------------------------------
+static func _axes(f: Vector2) -> Array:
+	var n := f.normalized()
+	return [n, Vector2(-n.y, n.x), -n, Vector2(n.y, -n.x)]
+
+
+## The two axes pointing most toward `to`.
+static func _toward(axes: Array, to: Vector2) -> Array:
+	var s := axes.duplicate()
+	s.sort_custom(func(x, y): return (x as Vector2).dot(to) > (y as Vector2).dot(to))
+	return [s[0], s[1]]
+
+
+## Every right-angle shape between the ends (L, Z, U, straight), best first.
+## Free ends try both sensible headings, which is what flipping cycles through.
+## Falls back to one smooth path when right angles can't fit.
+func _route_options() -> Array:
+	var to := b - a
+	var free_a := a_fix == Vector2.ZERO
+	var free_b := b_fix == Vector2.ZERO
+	if not square:
+		var da0 := to.normalized() if free_a else a_fix
+		var r0 := route(game, a, da0, a_y, b, da0 if free_b else b_fix, b_y, false, not free_b)
+		return [{"da": da0, "db": r0["db"], "pts": r0["pts"], "mode": r0["mode"]}]
+	var frame: Vector2 = a_fix if not free_a else (b_fix if not free_b else Vector2(1, 0))
+	var das: Array = _toward(_axes(frame), to) if free_a else [a_fix]
+	var out := []
+	for da in das:
+		var dbs: Array = _toward(_axes(da), to) if free_b else [b_fix]
+		for db in dbs:
+			var wp = _square_waypoints(a, (da as Vector2).normalized(), b, (db as Vector2).normalized(), true)
+			if wp == null:
+				continue
+			var poly = _fillet(wp)
+			if poly == null:
+				continue
+			var p3 := _heights(game, _resample(poly, STEP), a_y, b_y)
+			out.append({"da": da, "db": db, "pts": p3, "mode": "square", "score": length_of(p3) + 0.4 * (wp.size() - 2)})
+	if out.is_empty():
+		var da1: Vector2 = das[0]
+		var r1 := route(game, a, da1, a_y, b, da1 if free_b else b_fix, b_y, true, not free_b)
+		return [{"da": da1, "db": r1["db"], "pts": r1["pts"], "mode": r1["mode"]}]
+	out.sort_custom(func(x, y): return x["score"] < y["score"])
+	return out
+
+
+func _recompute() -> void:
+	options = []
+	pts = []
+	if a.distance_to(b) < 0.3:
+		state = 2
+		why = "Too short"
+		_draw_preview()
+		_refresh_ui()
+		return
+	options = _route_options()
+	opt_i = 0
+	if pref.size() == 2:
+		for i in range(options.size()):
+			var o: Dictionary = options[i]
+			if (o["da"] as Vector2).dot(pref[0]) > 0.99 and (o["db"] as Vector2).dot(pref[1]) > 0.99:
+				opt_i = i
+	var pick: Dictionary = options[opt_i]
+	a_dir = pick["da"]
+	b_dir = pick["db"]
+	pts = pick["pts"]
+	route_mode = pick["mode"]
 	_validate()
 	_draw_preview()
-	var msgs := ["Tap the check to build", "Crosses something - you can still build it", why]
-	hint.text = ("Connects to a machine input. " if b_link != null else "") + msgs[state]
-	next_btn.get_meta("icon").queue_redraw()
+	_refresh_ui()
+
+
+## Swap to the other corner shape (e.g. across-then-up instead of up-then-across).
+func flip_corner() -> void:
+	if options.size() < 2:
+		return
+	var o: Dictionary = options[(opt_i + 1) % options.size()]
+	pref = [o["da"], o["db"]]
+	_recompute()
 
 
 func _validate() -> void:
@@ -603,13 +758,11 @@ func _validate() -> void:
 			state = 2
 			why = "Belts can't cross water"
 			return
-	var mine := []
-	for o in obstacles_for(pts):
-		mine.append(o)
+	var mine := obstacles_for(pts)
 	for o in game.obstacles:
 		if o["kind"] == "foundation":
 			continue
-		if last_belt != null and o.get("belt") == last_belt:
+		if a_from != null and o.get("belt") == a_from:
 			continue
 		var rec = o.get("rec")
 		if rec != null and ((a_link != null and rec["id"] == a_link["id"]) or (b_link != null and rec["id"] == b_link["id"])):
@@ -624,8 +777,11 @@ func _draw_preview() -> void:
 	preview_mesh.clear_surfaces()
 	if pts.size() < 2:
 		preview.visible = false
+		marker_a.visible = phase != "idle"
+		marker_b.visible = false
+		marker_a.position = Vector3(a.x, a_y + 0.14, a.y)
 		return
-	var cols := [Color(0.45, 1.0, 0.75, 0.6), Color(1.0, 0.85, 0.3, 0.6), Color(1.0, 0.45, 0.4, 0.6)]
+	var cols := [Color(0.4, 0.95, 0.7, 0.7), Color(1.0, 0.82, 0.25, 0.72), Color(1.0, 0.42, 0.38, 0.72)]
 	var col: Color = cols[state]
 	preview_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLE_STRIP)
 	for i in range(pts.size()):
@@ -642,94 +798,213 @@ func _draw_preview() -> void:
 		preview_mesh.surface_add_vertex(p - side + Vector3(0, 0.1, 0))
 	preview_mesh.surface_end()
 	preview.visible = true
+	marker_a.visible = true
+	marker_b.visible = true
+	marker_a.position = Vector3(a.x, a_y + 0.14, a.y)
+	marker_b.position = Vector3(b.x, b_y + 0.14, b.y)
 
 
-func next_or_build() -> void:
-	if step == "start":
-		step = "end"
-		var d := a_dir if a_dir.length() > 0.01 else Vector2(1, 0)
-		b_raw = a + d.normalized() * 2.0
-		_update()
+# ---------------------------------------------------------------------------
+# Building
+# ---------------------------------------------------------------------------
+func build() -> void:
+	if phase != "edit":
 		return
 	if state == 2:
 		game._toast(why)
 		return
-	var link_b = b_link
 	var carry := ""
-	if last_belt != null:
-		carry = game.belt_item(last_belt)
+	if a_from != null:
+		carry = game.belt_item(a_from)
 	var nb: Dictionary = game._build_belt(a, a_dir, a_y, a_link, b, b_dir, b_y, b_link, pts, carry, square)
-	last_belt = nb
-	if link_b != null:
-		end()
-		game._toast("Connected!")
-		return
-	# keep drawing from where this belt ended
-	chain_continue = true
-	a = b
-	a_dir = b_dir
-	a_y = b_y
-	a_link = null
-	b_raw = a + a_dir * 2.0
-	_update()
+	if a_from != null:
+		nb["from"] = a_from["id"]
+	var connected := b_link != null
+	_discard()
+	_show_ports(true)
+	game._toast("Connected!" if connected else "Built - drag from its end to keep going")
 
 
-func back() -> void:
-	if step == "end":
-		step = "start"
-		chain_continue = false
-		a_raw = a
-		_update()
-	else:
-		end()
+# ---------------------------------------------------------------------------
+# Input (routed here by the game while active)
+# ---------------------------------------------------------------------------
+func _ground(screen: Vector2) -> Variant:
+	var d: Vector3 = game.cam.project_ray_normal(screen)
+	if d.y > -0.04:
+		return null   # at the horizon or above it: no ground under the finger
+	var h: Vector3 = game._screen_to_ground(screen)
+	var n: float = game.N
+	return Vector2(clampf(h.x, 0.3, n - 0.3), clampf(h.z, 0.3, n - 0.3))
 
 
-# input (routed here by the game while active)
-func touch_down(_screen: Vector2) -> void:
-	_drag_moved = 0.0
+func _end_screen(which: String) -> Variant:
+	var p := a if which == "a" else b
+	var yy := a_y if which == "a" else b_y
+	var p3 := Vector3(p.x, yy + 0.12, p.y)
+	if game.cam.is_position_behind(p3):
+		return null
+	return game.cam.unproject_position(p3)
+
+
+func _handle_dist(screen: Vector2, which: String) -> float:
+	var sp = _end_screen(which)
+	return INF if sp == null else (sp as Vector2).distance_to(screen)
+
+
+func touch_down(screen: Vector2) -> void:
 	multi = false
-	_raw_at_touch = a_raw if step == "start" else b_raw
+	_moved = 0.0
+	_down = screen
+	drag = "pending"
+	if phase == "edit":
+		var ha := _handle_dist(screen, "a")
+		var hb := _handle_dist(screen, "b")
+		if minf(ha, hb) < HANDLE_PX:
+			drag = "a" if ha <= hb else "b"
+			_saved = _snapshot()
+		elif not _on_free_port(screen):
+			drag = "pan"   # a drag that starts on a free port draws a new belt instead
 
 
+## A second finger joined: that gesture is for the camera, so undo what this one started.
 func second_finger() -> void:
-	if not multi:
-		multi = true
-		if step == "start":
-			a_raw = _raw_at_touch
-		else:
-			b_raw = _raw_at_touch
-		_update()
-
-
-func touch_drag(_screen: Vector2, rel: Vector2) -> void:
 	if multi:
 		return
-	_drag_moved += rel.length()
-	if _drag_moved < 6.0:
+	multi = true
+	if phase == "drawing":
+		_discard()
+	elif drag == "a" or drag == "b":
+		_restore(_saved)
+		_recompute()
+	drag = ""
+
+
+func touch_drag(screen: Vector2, rel: Vector2) -> void:
+	if multi or drag == "":
 		return
-	var d: Vector3 = -game._pan_by(rel)
-	if step == "start":
-		chain_continue = false
-		a_raw += Vector2(d.x, d.z)
-	else:
-		b_raw += Vector2(d.x, d.z)
-	_update()
+	_moved += rel.length()
+	if drag == "pan":
+		game.target += game._pan_by(rel)
+		return
+	if _moved < 6.0:
+		return
+	if drag == "pending":
+		var g0 = _ground(_down)
+		if g0 == null:
+			drag = ""
+			return
+		if phase == "edit":
+			_discard()
+		_start_draw(g0)
+	var g = _ground(screen)
+	if g != null:
+		_move_end(drag, g)
 
 
 func touch_up(screen: Vector2) -> void:
 	if multi:
 		return
-	if _drag_moved < 8.0:
-		var hit: Vector3 = game._screen_to_ground(screen)
-		if step == "start":
-			chain_continue = false
-			a_raw = Vector2(hit.x, hit.z)
-		else:
-			b_raw = Vector2(hit.x, hit.z)
-		_update()
+	var was := drag
+	drag = ""
+	if phase == "drawing":
+		if pts.size() < 2 or length_of(pts) < MIN_LEN:
+			_discard()
+			game._toast("Drag a bit further to draw a belt")
+			return
+		phase = "edit"
+		_refresh_ui()
+		return
+	if was == "a" or was == "b":
+		_refresh_ui()
+		return
+	if _moved < 8.0:
+		_tap(screen)
+
+
+func _tap(screen: Vector2) -> void:
+	if phase == "edit":
+		if options.size() > 1 and _near_preview(screen):
+			flip_corner()
+		return
+	var g = _ground(screen)
+	if g == null:
+		return
+	var s := _snap_end(g, "a")
+	if s["link"] != null or s["from"] != null:
+		game._toast("Drag from here to draw a belt")
+	elif _near_taken(g, "out"):
+		game._toast("That output already has a belt - tap the belt to remove it first")
+
+
+func _on_free_port(screen: Vector2) -> bool:
+	var g = _ground(screen)
+	if g == null:
+		return false
+	var sa := _snap_end(g, "a")
+	return sa["link"] != null or sa["from"] != null or _snap_end(g, "b")["link"] != null
+
+
+func _near_preview(screen: Vector2) -> bool:
+	for i in range(0, pts.size(), 2):
+		var p: Vector3 = pts[i]
+		var p3 := p + Vector3(0, 0.1, 0)
+		if game.cam.is_position_behind(p3):
+			continue
+		if game.cam.unproject_position(p3).distance_to(screen) < 22.0:
+			return true
+	return false
+
+
+func _process(_dt: float) -> void:
+	if active and phase != "idle":
+		overlay.queue_redraw()
+
+
+# ---------------------------------------------------------------------------
+# UI
+# ---------------------------------------------------------------------------
+func _refresh_ui() -> void:
+	if bar == null:
+		return
+	var shown := phase != "idle"
+	build_btn.visible = shown
+	flip_btn.visible = phase == "edit" and options.size() > 1
+	build_btn.get_meta("icon").queue_redraw()
+	close_btn.get_meta("icon").queue_redraw()
+	hint.text = _hint_text()
+	overlay.queue_redraw()
+
+
+func _hint_text() -> String:
+	if phase == "idle":
+		var any := false
+		for e in game.placed:
+			var ports: Array = game.ports_of(e)
+			for i in range(ports.size()):
+				if ports[i]["kind"] == "out" and not game.port_taken(e, i):
+					any = true
+		if any or not loose_ends().is_empty():
+			return "Drag from a green ring to where the belt goes"
+		return "Drag anywhere to draw a belt"
+	if pts.size() < 2:
+		return "Keep dragging"
+	if state == 2:
+		return why
+	if phase == "drawing":
+		return "Plugs into that input - lift your finger" if b_link != null else "Lift your finger to check it"
+	if state == 1:
+		return "Crosses something - you can still build it"
+	return "Drag the round ends to adjust, then tap the check"
 
 
 func _build_ui() -> void:
+	# end handles are drawn, not buttons, so a finger on one still counts for pinch/twist
+	overlay = Control.new()
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	overlay.draw.connect(_draw_handles)
+	overlay.visible = false
+	game.ui.add_child(overlay)
 	bar = HBoxContainer.new()
 	bar.anchor_top = 1.0
 	bar.anchor_bottom = 1.0
@@ -740,8 +1015,12 @@ func _build_ui() -> void:
 	bar.add_theme_constant_override("separation", 8)
 	bar.visible = false
 	game.ui.add_child(bar)
-	bar.add_child(game._round_button(44, game.placer._ic_x, end))
-	bar.add_child(game._round_button(44, _ic_back, back))
+	close_btn = game._round_button(44, _ic_close, func():
+		if phase == "idle":
+			end()
+		else:
+			_discard())
+	bar.add_child(close_btn)
 	snap_btn = Button.new()
 	snap_btn.text = "Square"
 	snap_btn.focus_mode = Control.FOCUS_NONE
@@ -755,10 +1034,13 @@ func _build_ui() -> void:
 	snap_btn.pressed.connect(func():
 		square = not square
 		snap_btn.text = "Square" if square else "Curved"
-		_update())
+		if phase != "idle":
+			_recompute())
 	bar.add_child(snap_btn)
-	next_btn = game._round_button(52, _ic_next, next_or_build)
-	bar.add_child(next_btn)
+	flip_btn = game._round_button(44, _ic_flip, flip_corner)
+	bar.add_child(flip_btn)
+	build_btn = game._round_button(52, _ic_build, build)
+	bar.add_child(build_btn)
 	hint = game._label("", 11, Color("#2f6f6a"), true)
 	hint.anchor_right = 1.0
 	hint.anchor_top = 1.0
@@ -770,22 +1052,51 @@ func _build_ui() -> void:
 	hint.add_theme_constant_override("outline_size", 6)
 	hint.visible = false
 	game.ui.add_child(hint)
+	_refresh_ui()
 
 
-func _ic_next(ci: Control, c: Vector2, r: float) -> void:
-	if step == "start":
-		var col := Color("#3d6a6a")
-		ci.draw_line(c + Vector2(-r * 0.6, 0), c + Vector2(r * 0.4, 0), col, r * 0.26, true)
-		ci.draw_colored_polygon(PackedVector2Array([c + Vector2(r * 0.85, 0), c + Vector2(r * 0.2, -r * 0.55), c + Vector2(r * 0.2, r * 0.55)]), col)
-	else:
-		var cols := [Color("#3aa58f"), Color("#e0a92e"), Color("#b8c0c0")]
-		ci.draw_polyline(PackedVector2Array([c + Vector2(-r * 0.7, 0), c + Vector2(-r * 0.15, r * 0.55), c + Vector2(r * 0.8, -r * 0.55)]), cols[state], r * 0.3, true)
+func _draw_handles() -> void:
+	if not active or phase == "idle":
+		return
+	for which in ["a", "b"]:
+		if which == "b" and pts.size() < 2:
+			continue
+		var sp = _end_screen(which)
+		if sp == null:
+			continue
+		var col := Color("#3fbf8f") if which == "a" else Color("#f0b429")
+		var linked: bool = (a_link != null or a_from != null) if which == "a" else b_link != null
+		var r := 15.0 if drag == which else 12.0
+		overlay.draw_circle(sp, r + 3.0, Color(0.1, 0.2, 0.2, 0.18))
+		overlay.draw_circle(sp, r, Color(1, 1, 1, 0.95))
+		overlay.draw_arc(sp, r - 1.5, 0.0, TAU, 28, col, 3.0, true)
+		overlay.draw_circle(sp, r * 0.42, col if linked else col.lightened(0.5))
 
 
-func _ic_back(ci: Control, c: Vector2, r: float) -> void:
-	var col := Color("#3d6a6a")
-	ci.draw_line(c + Vector2(r * 0.6, 0), c + Vector2(-r * 0.4, 0), col, r * 0.26, true)
-	ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-r * 0.85, 0), c + Vector2(-r * 0.2, -r * 0.55), c + Vector2(-r * 0.2, r * 0.55)]), col)
+func _ic_close(ci: Control, c: Vector2, r: float) -> void:
+	if phase == "idle":
+		game.placer._ic_x(ci, c, r)
+		return
+	# discard the preview: a small bin
+	game.placer._ic_trash(ci, c, r)
+
+
+func _ic_build(ci: Control, c: Vector2, r: float) -> void:
+	var cols := [Color("#3aa58f"), Color("#e0a92e"), Color("#b8c0c0")]
+	var col: Color = cols[state] if phase == "edit" else Color("#b8c0c0")
+	ci.draw_polyline(PackedVector2Array([c + Vector2(-r * 0.7, 0), c + Vector2(-r * 0.15, r * 0.55), c + Vector2(r * 0.8, -r * 0.55)]), col, r * 0.3, true)
+
+
+func _ic_flip(ci: Control, c: Vector2, r: float) -> void:
+	# two corner shapes between the same two dots: the faint one is what you flip to
+	var ink := Color("#3d6a6a")
+	var faint := Color(0.24, 0.42, 0.42, 0.35)
+	var p0 := c + Vector2(-r * 0.6, r * 0.55)
+	var p1 := c + Vector2(r * 0.6, -r * 0.55)
+	ci.draw_polyline(PackedVector2Array([p0, c + Vector2(-r * 0.6, -r * 0.55), p1]), faint, r * 0.18, true)
+	ci.draw_polyline(PackedVector2Array([p0, c + Vector2(r * 0.6, r * 0.55), p1]), ink, r * 0.22, true)
+	ci.draw_circle(p0, r * 0.2, Color("#3fbf8f"))
+	ci.draw_circle(p1, r * 0.2, Color("#f0b429"))
 
 
 func _near_taken(p: Vector2, want: String) -> bool:
