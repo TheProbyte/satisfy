@@ -104,6 +104,9 @@ func _ready() -> void:
 		if _args.has(f):
 			starter = true
 	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave")
+	if _args.has("newislandtest"):
+		no_save = false
+		save_path = "user://test_island2.json"
 	if _args.has("savetest"):
 		no_save = false
 		save_path = "user://test_island.json"
@@ -210,6 +213,8 @@ func _ready() -> void:
 		_nature_test()
 	if _args.has("savetest"):
 		_save_test(_args["savetest"])
+	if _args.has("newislandtest"):
+		_new_island_test()
 	if _args.has("rotshot"):
 		for e in placed:
 			if e["key"] == "smelter":
@@ -279,6 +284,8 @@ func _notification(what: int) -> void:
 		_boot_ok()
 		if loaded:
 			_save_game()
+		elif FileAccess.file_exists(save_path + ".loading"):
+			DirAccess.remove_absolute(save_path + ".loading")
 
 
 ## One place that applies Full or Light graphics, live.
@@ -2567,15 +2574,46 @@ func _screen_to_ground(p: Vector2) -> Vector3:
 	return hit
 
 
+# how tall each kind of nature is and how wide it looks (tiles), for tapping it on screen
+const NATURE_SHAPE := {"palm": [1.7, 0.5], "tree": [1.25, 0.45], "bush": [0.35, 0.32], "rock": [0.3, 0.32]}
+
+
 func _placed_at(screen: Vector2) -> Variant:
 	var hit := _screen_to_ground(screen)
 	var g := Vector2(hit.x, hit.z)
 	for i in range(placed.size() - 1, -1, -1):
 		var e: Dictionary = placed[i]
+		if e["key"] in PL.NATURE:
+			continue
 		var ob: Dictionary = e["obstacle"]
 		if placer._point_in(g, ob):
 			return e
-	return null
+	# Trees and bushes are picked by how they look on screen (trunk to crown),
+	# so tapping a canopy works; where two overlap, the one in front wins.
+	var right: Vector3 = cam.global_transform.basis.x.normalized()
+	var best = null
+	var best_depth := INF
+	for e in placed:
+		if not (e["key"] in PL.NATURE):
+			continue
+		if (e["pos"] as Vector2).distance_to(g) > 8.0:
+			continue
+		var shape: Array = NATURE_SHAPE[e["key"]]
+		var base := Vector3(e["pos"].x, e["y"] + 0.05, e["pos"].y)
+		var top := base + Vector3(0, shape[0], 0)
+		if cam.is_position_behind(base) or cam.is_position_behind(top):
+			continue
+		var sb := cam.unproject_position(base)
+		var st := cam.unproject_position(top)
+		var ppt := cam.unproject_position(top + right).distance_to(st)   # pixels per tile there
+		var d := Geometry2D.get_closest_point_to_segment(screen, sb, st).distance_to(screen)
+		if d > float(shape[1]) * ppt + 10.0:
+			continue
+		var depth := cam.global_position.distance_to(base)
+		if depth < best_depth:
+			best_depth = depth
+			best = e
+	return best
 
 
 # ======================================================================
@@ -3336,6 +3374,22 @@ func _nature_test() -> void:
 		res["decor_never_clears"] = placer.clears.is_empty() and placer.state == placer.TOUCHING
 		placer.cancel()
 		placer.snap_i = 0
+	# tapping a tree's canopy picks that tree, even with another tree right behind it
+	var c1 := _clear_spot(2.6)
+	res["canopy_spot"] = c1.x > 0
+	if c1.x > 0:
+		var t1 := _add_nature("tree", c1, 1, trng)
+		var back: Vector3 = cam.global_transform.basis.z
+		var behind := c1 - Vector2(back.x, back.z).normalized() * 1.3
+		var t2 := _add_nature("tree", behind, 0, trng)
+		target = Vector3(c1.x, pad_y, c1.y)
+		for i in range(30):
+			await get_tree().process_frame
+		var canopy := cam.unproject_position(Vector3(c1.x, t1["y"] + 0.95, c1.y))
+		var picked = _placed_at(canopy)
+		res["canopy_tap_picks_front"] = picked == t1
+		if picked != t1:
+			print("canopy pick: got ", picked["key"] if picked else "nothing", " t2=", picked == t2)
 	# the stores row shows what was gathered
 	res["stores_shown"] = int(inv.get("wood", 0)) > 0 and goal_box.get_child_count() >= 4
 	for i in range(30):
@@ -3344,6 +3398,26 @@ func _nature_test() -> void:
 	for k in res:
 		ok = ok and res[k]
 	print("NATURETEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+## "Start a new island" reloads the whole scene: the second boot must come up clean.
+func _new_island_test() -> void:
+	var mark := "user://test_newisland.txt"
+	for i in range(10):
+		await get_tree().process_frame
+	if not FileAccess.file_exists(mark):
+		var f := FileAccess.open(mark, FileAccess.WRITE)
+		f.store_string("1")
+		f.close()
+		_save_game()
+		_toggle_menu()
+		new_btn.pressed.emit()
+		new_btn.pressed.emit()   # second tap confirms
+		return
+	DirAccess.remove_absolute(mark)
+	var ok: bool = loaded and _first("hub") != null and _first("smelter") == null and not FileAccess.file_exists(save_path)
+	print("NEWISLANDTEST ", "PASS" if ok else "FAIL")
 	get_tree().quit()
 
 
@@ -3394,6 +3468,12 @@ func _save_test(phase: String) -> void:
 		res["moved_bush_back"] = bush2 != null and (bush2["pos"] as Vector2).distance_to(Vector2(float(ex["bx"]), float(ex["bz"]))) < 0.001 and absf(bush2["rot"] - float(ex["br"])) < 0.001
 		res["camera_back"] = Vector2(target.x, target.z).distance_to(Vector2(12.5, 20.5)) < 0.01
 		res["new_ids_unique"] = _next_id > ids.max()
+		# saving again over an existing save really replaces it
+		var w0 := int(inv.get("wood", 0))
+		_clear_nature(_first("tree"), false)
+		_save_game()
+		var again = JSON.parse_string(FileAccess.get_file_as_string(save_path))
+		res["overwrite_saves"] = typeof(again) == TYPE_DICTIONARY and int(again["inv"]["wood"]) > w0 and again["placed"].size() == int(ex["placed"]) - 1
 	else:
 		res["bad_save_fresh_start"] = _first("hub") != null and _first("smelter") == null and placed.size() > 50
 	var ok := true
