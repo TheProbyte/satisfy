@@ -8,6 +8,23 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
+## Current build: v0.2 Style Lab (portrait)
+
+The current APK opens a **Style Lab**: a live diorama used to lock in the art direction before more features are built.
+Tap the three buttons at the top to flip between:
+
+- **VIEW:** Top-down 3/4, Isometric, or Low angle (the same scene, re-painted for each camera)
+- **TIME:** Day, Sunset, Night, Dawn, or a full Cycle
+- **SKY:** Clear, Rain, Fog, or Storm
+
+Drag to look around and pinch to change the pixel zoom. The build drawer at the bottom is a mockup for now.
+
+**Locked style choices:** fine-detail pixel art, bright tropical palette, retro brass-and-teal machines, coloured outlines,
+cozy and hopeful tone (Stardew / Eastward / Ghibli seaside), a drone buddy, a day/night cycle with glowing lights,
+weather, gentle tides, animated wildlife, a portrait brass-and-pixel UI with a bottom build drawer.
+
+The v0.1 landscape factory prototype is still in the repo (`main.tscn`) and runs in CI as the simulation self-test.
+
 ## Install a test build on your phone
 
 Every push to GitHub builds an APK automatically:
@@ -66,6 +83,9 @@ src/building.gd               machine logic + animation
 src/terrain_layer.gd          terrain + animated water shader
 src/belt_layer.gd             belts and items
 src/overlay.gd                ghosts, selection, seagulls
+lab.tscn, src/lab/            v0.2 Style Lab: projection-agnostic painter (paint.gd),
+                              heightmap terrain/water shader (ground.gd), UI skin (skin.gd)
+assets/fonts/                 Pixelify Sans (SIL Open Font License, see OFL.txt)
 .github/workflows/android.yml CI: self-test + APK export + release
 android/debug.keystore        TEST-ONLY signing key (password "android"; not for Play Store)
 ```

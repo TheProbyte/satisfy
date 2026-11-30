@@ -62,7 +62,7 @@ jobs:
         run: ~/godot/godot --headless --import
 
       - name: Simulation self-test
-        run: ~/godot/godot --headless -- --selftest
+        run: ~/godot/godot --headless --path . res://main.tscn -- --selftest
 
       - name: Export APK
         env:
