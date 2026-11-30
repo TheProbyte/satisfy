@@ -58,6 +58,12 @@ jobs:
           EOT
           ls "$ANDROID_SDK_ROOT/build-tools" | tail -3
 
+      - name: Stamp the build number
+        run: |
+          short=$(git rev-parse --short HEAD)
+          printf 'extends RefCounted\n## Written by CI for this build.\nconst BUILD := %s\nconst SHA := "%s"\n' "$GITHUB_RUN_NUMBER" "$short" > src/build_info.gd
+          cat src/build_info.gd
+
       - name: Import project
         run: ~/godot/godot --headless --import
 
@@ -91,5 +97,5 @@ jobs:
           gh release create latest-apk build/tidewater.apk \
             --prerelease \
             --target "$GITHUB_SHA" \
-            --title "Tidewater test build ($short)" \
-            --notes "Automatic build from \`${GITHUB_REF_NAME}\` @ ${short}. Download tidewater.apk on your phone and install it."
+            --title "Tidewater test build #${GITHUB_RUN_NUMBER} ($short)" \
+            --notes "Automatic build from \`${GITHUB_REF_NAME}\` @ ${short}. Download tidewater.apk on your phone and install it. build=${GITHUB_RUN_NUMBER} version=$(grep -oP 'config/version="\K[^"]+' project.godot)"

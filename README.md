@@ -119,6 +119,14 @@ The v0.1 landscape factory prototype is still in the repo (`main.tscn`) and runs
 
 ## Install a test build on your phone
 
+**Updates (from v0.12.2):** the game checks GitHub for a newer build each time it starts. When there
+is one, the Menu button gets a red dot and **Menu → Updates → Download** fetches it; tap the
+downloaded file and Android asks to confirm the install (your island is kept). "Check for updates"
+checks again by hand. Android never lets an app install itself silently, so that one confirm tap
+always remains.
+
+**First install:**
+
 Every push to GitHub builds an APK automatically:
 
 1. Open the repo's **Releases** page on your phone and find **"Tidewater test build"**

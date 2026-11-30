@@ -109,7 +109,7 @@ func _ready() -> void:
 	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
 		if _args.has(f):
 			starter = true
-	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest")
+	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest")
 	if _args.has("newislandtest"):
 		no_save = false
 		save_path = "user://test_island2.json"
@@ -199,6 +199,12 @@ func _ready() -> void:
 	_refresh_chips()
 	loaded = true
 	_hide_loading()
+	updater = preload("res://src/v4/updater.gd").new()
+	add_child(updater)
+	updater.changed.connect(_on_update_changed)
+	_on_update_changed()
+	if not no_save:
+		get_tree().create_timer(3.0).timeout.connect(func(): updater.check())
 	_load_settings()
 	_detect_corner()
 	if _args.has("corner"):
@@ -255,6 +261,8 @@ func _ready() -> void:
 		_settings_test()
 	if _args.has("factorytest"):
 		_factory_test()
+	if _args.has("updatetest"):
+		_update_test()
 	if _args.has("econtest"):
 		_econ_test()
 	if _args.has("openingtest"):
@@ -1566,6 +1574,27 @@ func _build_ui() -> void:
 			new_btn.text = "Tap again to start over")
 	mv.add_child(new_btn)
 	mv.add_child(_label("Your island saves by itself", 10, Color("#5a7478")))
+	# updates: the game asks GitHub whether a newer test build is out
+	var usep := HSeparator.new()
+	usep.add_theme_constant_override("separation", 6)
+	mv.add_child(usep)
+	mv.add_child(_label("Updates", 12, Color("#2f6f6a"), true))
+	update_info = _label("", 10, Color("#5a7478"))
+	update_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	update_info.custom_minimum_size = Vector2(190, 0)
+	mv.add_child(update_info)
+	var urow := HBoxContainer.new()
+	urow.add_theme_constant_override("separation", 6)
+	mv.add_child(urow)
+	check_btn = _menu_button("Check for updates", Color("#2f6f6a"), Color("#e8f4f1"))
+	check_btn.pressed.connect(func(): updater.check())
+	urow.add_child(check_btn)
+	get_btn = _menu_button("Download", Color.WHITE, Color("#3aa58f"))
+	get_btn.pressed.connect(func():
+		updater.download()
+		_toast("Downloading - then tap the file to install (your island is kept)"))
+	get_btn.visible = false
+	urow.add_child(get_btn)
 	# corner fit: panels in the screen corners follow the phone's own curve
 	var sep := HSeparator.new()
 	sep.add_theme_constant_override("separation", 6)
@@ -2121,6 +2150,36 @@ func _draw_item(c: Control, item: String, s: float) -> void:
 
 var menu_btn: Button
 var menu_panel: Control
+var updater
+var update_info: Label
+var check_btn: Button
+var get_btn: Button
+var _update_dot := false
+
+
+func _menu_button(text: String, fg: Color, bg: Color) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_font_override("font", font_b)
+	b.add_theme_font_size_override("font_size", 11)
+	for k in ["font_color", "font_pressed_color", "font_hover_color"]:
+		b.add_theme_color_override(k, fg)
+	for st in ["normal", "hover", "pressed"]:
+		b.add_theme_stylebox_override(st, _soft(bg, 10, 2))
+	b.custom_minimum_size = Vector2(0, 34)
+	return b
+
+
+func _on_update_changed() -> void:
+	update_info.text = updater.summary()
+	get_btn.visible = updater.state == "newer"
+	check_btn.disabled = updater.state == "checking"
+	var had := _update_dot
+	_update_dot = updater.state == "newer"
+	menu_btn.get_meta("icon").queue_redraw()
+	if _update_dot and not had and loaded:
+		_toast("A new build is ready - open the Menu to get it")
 var new_btn: Button
 var _confirm_new := 0.0
 
@@ -2135,6 +2194,8 @@ func _toggle_menu() -> void:
 func _icon_menu(ci: Control, c: Vector2, r: float) -> void:
 	for i in range(3):
 		ci.draw_circle(c + Vector2((i - 1) * r * 0.62, 0), r * 0.2, INK)
+	if _update_dot:
+		ci.draw_circle(c + Vector2(r * 0.85, -r * 0.75), r * 0.32, Color("#e0604a"))
 
 
 func _refresh_chips() -> void:
@@ -4841,6 +4902,38 @@ func _harbor_test() -> void:
 	for k in res:
 		ok = ok and res[k]
 	print("HARBORTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+## Update check: reading releases, comparing builds, and what the Menu shows.
+## (No real network here: the replies are made up.)
+func _update_test() -> void:
+	for i in range(5):
+		await get_tree().process_frame
+	var U = preload("res://src/v4/updater.gd")
+	var rel := {"name": "Tidewater test build #57 (a1b2c3d)", "tag_name": "latest-apk",
+		"body": "Automatic build from `x` @ a1b2c3d. build=57 version=0.13.0"}
+	var res := {}
+	var p1: Dictionary = U.parse(JSON.stringify(rel))
+	res["parses_build"] = p1["ok"] and p1["build"] == 57 and p1["version"] == "0.13.0" and p1["sha"] == "a1b2c3d"
+	res["newer"] = U.compare(56, p1) == "newer"
+	res["same"] = U.compare(57, p1) == "same"
+	res["older"] = U.compare(60, p1) == "older"
+	res["not_found_fails"] = not U.parse("{\"message\": \"Not Found\"}")["ok"]
+	res["garbage_fails"] = not U.parse("<html>oops")["ok"]
+	res["no_number_fails"] = not U.parse(JSON.stringify({"name": "Tidewater test build (abc1234)", "body": "hi"}))["ok"]
+	var old_style: Dictionary = U.parse(JSON.stringify({"name": "Tidewater test build #12 (abc1234)", "body": "no build line"}))
+	res["title_number_works"] = old_style["ok"] and old_style["build"] == 12
+	# the Menu: an update shows a Download button and a dot on the Menu icon
+	res["dev_never_checks"] = updater.is_dev()
+	updater.handle(JSON.stringify(rel))
+	res["menu_offers_download"] = get_btn.visible and update_info.text.contains("#57") and _update_dot
+	updater.handle("{\"message\": \"API rate limit exceeded\"}")
+	res["menu_says_why"] = not get_btn.visible and update_info.text.contains("rate limit") and not _update_dot
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("UPDATETEST ", res, " ", "PASS" if ok else "FAIL")
 	get_tree().quit()
 
 
