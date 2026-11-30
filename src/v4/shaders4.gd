@@ -231,10 +231,20 @@ const GRASS := """
 shader_type spatial;
 render_mode cull_disabled, diffuse_lambert_wrap;
 uniform float wind = 1.0;
+uniform sampler2D occ : filter_linear, repeat_disable;
+uniform float occ_n = 24.0;
+uniform bool use_occ = false;
 """ + COMMON + """
 varying float hgt;
 void vertex() {
 	hgt = VERTEX.y;
+	// no grass where something is built (the map updates when things move)
+	if (use_occ) {
+		vec3 root = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+		if (textureLod(occ, root.xz / occ_n, 0.0).r > 0.5) {
+			VERTEX = vec3(0.0);
+		}
+	}
 	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float sway = sin(TIME * 1.6 + w.x * 0.9 + w.z * 0.6) * 0.5 + sin(TIME * 2.7 + w.x * 2.0) * 0.2;
 	VERTEX.x += sway * hgt * hgt * 0.9 * wind;

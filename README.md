@@ -8,7 +8,7 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.6 Cozy Lab (portrait)
+## Current build: v0.7 Cozy Lab (portrait)
 
 The APK opens a **Cozy Lab** diorama that sets the new art direction: soft, painterly 3D in the
 spirit of cozy builders. Smooth rounded shapes, warm golden light with soft shadows, lush
@@ -34,6 +34,15 @@ Tap one, or swipe up on it, to float up a row of cards with spinning 3D previews
 
 **Build feel demo:** tap a card, drag the glowing ghost where you want it, lift your finger, and the
 building pops up with a bounce and a puff of dust.
+
+**Conveyors:** Logistics, then Conveyor. Slide to the start (it latches onto a machine's output
+port, shown as green rings), tap Next, slide to the end (latches onto inputs, blue rings), and tap
+the check. Belts are smooth curves, and you keep drawing from the last end until you connect to an
+input. Tap a belt to remove it. The starting factory is made of ordinary objects now: tap any
+building to move or rotate it and its conveyors re-route to follow.
+
+**Graphics:** the gear button switches Full / Light. If Full ever fails to start, the next launch
+falls back to Light and says so.
 
 **Style choices so far:** cozy and hopeful; wood, stone, plaster and shingle cottages and workshops
 with brass/copper machinery and gentle steam; drone buddy; day/night with lamp-lit nights;

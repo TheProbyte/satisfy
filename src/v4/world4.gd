@@ -138,6 +138,7 @@ static func grass(parent: Node3D, sample: Callable, n: int, blocked: Dictionary,
 	var mi := MultiMeshInstance3D.new()
 	mi.multimesh = mm
 	mi.material_override = SH.make(SH.GRASS)
+	mi.set_meta("grass", true)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
 	# flower heads
@@ -172,4 +173,5 @@ static func grass(parent: Node3D, sample: Callable, n: int, blocked: Dictionary,
 	fmi.material_override = SH.make(SH.GRASS)
 	fmi.material_override.set_shader_parameter("wind", 0.0)
 	fmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	fmi.set_meta("grass", true)
 	parent.add_child(fmi)

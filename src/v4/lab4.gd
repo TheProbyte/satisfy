@@ -7,6 +7,8 @@ const SH = preload("res://src/v4/shaders4.gd")
 const W4 = preload("res://src/v4/world4.gd")
 const P4 = preload("res://src/v4/props4.gd")
 const Kit = preload("res://src/v4/kit.gd")
+const PL = preload("res://src/v4/placer.gd")
+const BeltSys = preload("res://src/v4/belts.gd")
 
 const N := 24
 const PAD := Rect2i(4, 4, 13, 10)
@@ -112,6 +114,11 @@ func _ready() -> void:
 	placer = preload("res://src/v4/placer.gd").new()
 	add_child(placer)
 	placer.setup(self)
+	belt_tool = BeltSys.new()
+	add_child(belt_tool)
+	belt_tool.setup(self)
+	_build_belt_bar()
+	_build_graphics_button()
 	_set_progress(0.95, "Warming up")
 	# let every shader compile behind the loading screen
 	for i in range(6):
@@ -142,9 +149,9 @@ func _ready() -> void:
 	_refresh_chips()
 	loaded = true
 	_hide_loading()
-	_toast("Safe mode: lighter graphics" if safe_mode else "Two fingers: twist to turn, slide up/down to tilt")
+	_toast(gfx_note if gfx_note != "" else "Two fingers: twist to turn, pinch to zoom")
 	get_tree().create_timer(1.0).timeout.connect(_render_icons)
-	get_tree().create_timer(8.0).timeout.connect(_boot_ok)
+	get_tree().create_timer(20.0).timeout.connect(_boot_ok)
 	if _args.has("drawer"):
 		_open_drawer(_args["drawer"])
 	if _args.has("ghost"):
@@ -161,6 +168,19 @@ func _ready() -> void:
 		_gesture_test()
 	if _args.has("placetest"):
 		_place_test()
+	if _args.has("belttest"):
+		_belt_test()
+	if _args.has("moveshot"):
+		for e in placed:
+			if e["key"] == "smelter":
+				_move_placed(e, Vector2(9, 7), 0.0, pad_y)
+	if _args.has("drawshot"):
+		_start_belt()
+		belt_tool.a_raw = Vector2(11.5, 13.0)
+		belt_tool._update()
+		belt_tool.next_or_build()
+		belt_tool.b_raw = Vector2(14.4, 8.2)
+		belt_tool._update()
 	if _args.has("buildshot"):
 		_build_shot()
 	if _args.has("shot"):
@@ -180,25 +200,101 @@ var _last_yield := 0
 const BOOT_FILE := "user://boot_state.txt"
 
 
+## Boot states on disk:
+##   "booting:<mode>"  written at start; still there next time = that boot died
+##   "<mode>"          a clean run (left the app, or ran stably for a while)
+## A crashed Full boot falls back to Light and stays there until you choose Full.
+var gfx_note := ""
+
+
 func _boot_check() -> void:
-	# If the last launch never finished starting, assume the phone struggled
-	# and come up with lighter settings this time.
+	var st := ""
 	if FileAccess.file_exists(BOOT_FILE):
-		var st := FileAccess.get_file_as_string(BOOT_FILE).strip_edges()
-		safe_mode = st == "booting" or st == "safe"
+		st = FileAccess.get_file_as_string(BOOT_FILE).strip_edges()
+	safe_mode = st == "light" or st == "booting:light" or st == "safe"
+	if st == "booting:full" or st == "booting":
+		safe_mode = true
+		gfx_note = "Last start didn't finish, so Light graphics are on. Tap the gear to try Full."
 	if _args.has("safe"):
 		safe_mode = true
+	if _args.has("full"):
+		safe_mode = false
+	_write_boot("booting:" + ("light" if safe_mode else "full"))
+
+
+func _write_boot(st: String) -> void:
 	var f := FileAccess.open(BOOT_FILE, FileAccess.WRITE)
 	if f:
-		f.store_string("booting")
+		f.store_string(st)
 		f.close()
 
 
 func _boot_ok() -> void:
-	var f := FileAccess.open(BOOT_FILE, FileAccess.WRITE)
-	if f:
-		f.store_string("safe" if safe_mode else "ok")
-		f.close()
+	_write_boot("light" if safe_mode else "full")
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		if loaded:
+			_boot_ok()
+
+
+## One place that applies Full or Light graphics, live.
+func _apply_graphics() -> void:
+	get_viewport().msaa_3d = Viewport.MSAA_DISABLED if safe_mode else Viewport.MSAA_2X
+	for c in world.get_children():
+		if c.has_meta("grass"):
+			var mm: MultiMesh = (c as MultiMeshInstance3D).multimesh
+			mm.visible_instance_count = int(mm.instance_count * (0.4 if safe_mode else 1.0))
+	sun.shadow_blur = 0.6 if safe_mode else 1.6
+
+
+func _set_graphics(light: bool) -> void:
+	safe_mode = light
+	_apply_graphics()
+	if light:
+		_boot_ok()
+		_toast("Light graphics")
+	else:
+		# a guarded trial: if Full can't keep running, next start falls back to Light
+		_write_boot("booting:full")
+		_toast("Full graphics")
+		get_tree().create_timer(6.0).timeout.connect(func():
+			if not safe_mode:
+				_boot_ok())
+	if gfx_btn:
+		gfx_btn.get_meta("cap").text = "Light" if safe_mode else "Full"
+
+
+var gfx_btn: Button
+
+
+func _build_graphics_button() -> void:
+	gfx_btn = _round_button(38, _icon_gear_small, func(): _set_graphics(not safe_mode))
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 1)
+	col.anchor_left = 1.0
+	col.anchor_right = 1.0
+	col.offset_left = -48
+	col.offset_right = -10
+	col.offset_top = 70
+	col.add_child(gfx_btn)
+	var cap := _label("Light" if safe_mode else "Full", 9, Color(1, 1, 1, 0.95))
+	cap.add_theme_color_override("font_outline_color", Color(0.1, 0.2, 0.25, 0.5))
+	cap.add_theme_constant_override("outline_size", 3)
+	cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(cap)
+	gfx_btn.set_meta("cap", cap)
+	ui.add_child(col)
+
+
+func _icon_gear_small(ci: Control, c: Vector2, r: float) -> void:
+	var col := Color("#6a8a90")
+	for i in range(8):
+		var a := i * TAU / 8.0
+		ci.draw_line(c + Vector2(cos(a), sin(a)) * r * 0.5, c + Vector2(cos(a), sin(a)) * r * 0.95, col, r * 0.3, true)
+	ci.draw_circle(c, r * 0.62, col)
+	ci.draw_circle(c, r * 0.26, Color(1, 1, 1, 0.9))
 
 
 func _show_loading() -> void:
@@ -305,8 +401,6 @@ func gy(x: float, z: float) -> float:
 # Scene
 # ======================================================================
 func _build_scene() -> void:
-	if safe_mode:
-		get_viewport().msaa_3d = Viewport.MSAA_DISABLED
 	world = Node3D.new()
 	add_child(world)
 	var we := WorldEnvironment.new()
@@ -441,29 +535,33 @@ func _place_content() -> void:
 	rng.seed = 11
 	_last_yield = Time.get_ticks_msec()
 	_set_progress(0.25, "Building the workshops")
-	_keep(P4.hub(world, Vector3(12, pad_y, 5)))
-	_block(Vector2i(12, 5), 3)
+	# The starting factory is made of ordinary placed objects, so every piece
+	# can be moved, rotated (and, except the hub, removed) like anything built later.
+	var hub_e := _build_placed("hub", Vector2(13.5, 6.5), 0.0, pad_y, false)
 	await _budget(0.3)
-	_keep(P4.smelter(world, Vector3(8, pad_y, 8)))
-	_block(Vector2i(8, 8), 2)
+	var sm_e := _build_placed("smelter", Vector2(9, 9), 0.0, pad_y, false)
 	await _budget(0.35)
-	_keep(P4.constructor(world, Vector3(8, pad_y, 11)))
-	_block(Vector2i(8, 11), 2)
+	var co_e := _build_placed("constructor", Vector2(9, 12), 0.0, pad_y, false)
 	await _budget(0.4)
-	for c in [Vector2i(5, 8), Vector2i(5, 11)]:
-		_keep(P4.miner(world, Vector3(c.x, pad_y, c.y)))
-		_block(c, 1)
-		await _budget()
+	var m1 := _build_placed("miner", Vector2(5.5, 8.5), 0.0, pad_y, false, {"product": "ironsand"})
+	var m2 := _build_placed("miner", Vector2(5.5, 11.5), 0.0, pad_y, false, {"product": "copper_ore"})
+	await _budget()
 	_keep(P4.ore(world, Vector3(6, pad_y, 5), "iron"))
 	_keep(P4.ore(world, Vector3(5, pad_y, 13), "copper"))
-	for p in [Vector2(11, 10), Vector2(7, 6), Vector2(15, 9), Vector2(14.6, 12.6)]:
-		_keep(P4.lamp(world, Vector3(p.x, pad_y, p.y)))
+	for p in [Vector2(10.6, 9.9), Vector2(7, 6), Vector2(15, 9), Vector2(14.6, 12.6)]:
+		_build_placed("lamp", p + Vector2(0.58, 0.5), 0.0, pad_y, false)
 		await _budget()
-	_keep(P4.laundry(world, Vector3(9, pad_y, 5)))
+	_build_placed("laundry", Vector2(10.0, 5.5), 0.0, pad_y, false)
 	_keep(P4.pier(world, Vector3(13.0, 0.0, 17.3), 5))
 	await _budget(0.5)
 	_keep(P4.boat(world, Vector3(17.6, -0.02, 16.6)))
-	_keep(P4.harvester(world, Vector3(19, -0.02, 14)))
+	_build_placed("harvester", Vector2(19.5, 14.5), 0.0, -0.02, false, {"product": "kelp"})
+	# the starting conveyor lines, as real belts plugged into machine ports
+	_link_belt(m1, 0, sm_e, 0)
+	_link_belt(sm_e, 1, hub_e, 0)
+	_link_belt(m2, 0, co_e, 0)
+	_link_belt(co_e, 1, hub_e, 1)
+	await _budget(0.52)
 	_set_progress(0.55, "Planting palms")
 	var palms := 0
 	var bushes := 0
@@ -488,63 +586,17 @@ func _place_content() -> void:
 				rocks += 1
 	_keep(P4.rock(world, _at(16.5, 3.5), 1))
 	_keep(P4.bush(world, _at(15.5, 12.5), 2))
-	# belts: one combined mesh for every conveyor
-	var bk := Kit.new()
-	bk.base_y = pad_y
-	_chain(bk, [Vector2i(6, 8), Vector2i(7, 8)], 0, "ironsand")
-	_chain(bk, [Vector2i(10, 8), Vector2i(11, 8), Vector2i(12, 8)], 3, "iron_ingot")
-	_chain(bk, [Vector2i(10, 11), Vector2i(11, 11), Vector2i(12, 11), Vector2i(12, 10), Vector2i(12, 9)], 3, "iron_plate")
-	_chain(bk, [Vector2i(6, 11), Vector2i(7, 11)], 0, "copper_ore")
-	bk.commit(world)
-	await _budget(0.75)
 	_set_progress(0.8, "Growing grass")
 	await _budget()
-	W4.grass(world, sample, N, blocked, 3500 if safe_mode else 8000)
+	W4.grass(world, sample, N, {}, 8000)
+	_setup_occupancy()
 	await _budget(0.88)
 	_make_life(rng)
-	if safe_mode:
-		sun.shadow_blur = 0.5
-		sun.directional_shadow_max_distance = 25.0
+	_apply_graphics()
 
 
 func _dir_of(v: Vector2i) -> int:
 	return [Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0), Vector2i(0, -1)].find(v)
-
-
-func _chain(bk: Kit, cells: Array, exit_dir: int, item: String) -> void:
-	const DV := [Vector2(1, 0), Vector2(0, 1), Vector2(-1, 0), Vector2(0, -1)]
-	var pts := []
-	for i in range(cells.size()):
-		var o: int = exit_dir if i == cells.size() - 1 else _dir_of(cells[i + 1] - cells[i])
-		var di: int = o if i == 0 else _dir_of(cells[i] - cells[i - 1])
-		blocked[cells[i]] = true
-		var cc := Vector2(cells[i]) + Vector2(0.5, 0.5)
-		if di == o:
-			P4.belt_straight(bk, cells[i], o, pad_y)
-			var ang: float = [0.0, PI / 2.0, PI, -PI / 2.0][o]
-			belt_obs.append([cc, Vector2(0.5, 0.31), ang])
-			pts.append(cc - DV[di] * 0.5)
-			pts.append(cc + DV[o] * 0.5)
-		else:
-			pts.append_array(P4.belt_corner(bk, cells[i], di, o, pad_y))
-			belt_obs.append([cc, Vector2(0.4, 0.4), 0.0])
-	if not item_meshes.has(item):
-		item_meshes[item] = P4.item_mesh(item)
-	var items := []
-	var s := 0.15
-	while s < float(cells.size()):
-		var mi := MeshInstance3D.new()
-		mi.mesh = item_meshes[item]
-		mi.material_override = SH.prop_material()
-		world.add_child(mi)
-		items.append({"s": s, "node": mi})
-		s += 0.55
-	var total := 0.0
-	for i in range(pts.size() - 1):
-		total += (pts[i + 1] - pts[i]).length()
-	for it in items:
-		it["s"] = it["s"] / float(cells.size()) * total
-	chains.append({"pts": pts, "items": items, "len": total})
 
 
 func _tiny(build: Callable) -> MeshInstance3D:
@@ -709,7 +761,7 @@ func _update_camera(dt: float) -> void:
 	cur_pitch = lerp_angle(cur_pitch, _pitch_for(view), k)
 	var back := Vector3(sin(cur_yaw) * cos(cur_pitch), sin(cur_pitch), cos(cur_yaw) * cos(cur_pitch))
 	cam.look_at_from_position(cur_target + back * cur_dist, cur_target, Vector3.UP)
-	sun.directional_shadow_max_distance = cur_dist + 18.0
+	sun.directional_shadow_max_distance = (cur_dist + 18.0) * (0.7 if safe_mode else 1.0)
 
 
 var _sky_key := Vector3(-1, -1, -1)
@@ -780,12 +832,22 @@ func _animate(dt: float) -> void:
 			"bob":
 				n.position = a["base"] + Vector3(0, sin(t * a["speed"]) * a["amp"], 0)
 				n.rotation.z = sin(t * a["speed"] * 0.8) * 0.04
-	for ch in chains:
-		for it in ch["items"]:
-			it["s"] = fmod(it["s"] + dt * 1.1, ch["len"])
-			var g := _along(ch["pts"], it["s"])
+	for bl in belts:
+		var pts: Array = bl["pts"]
+		for it in bl["items"]:
+			it["s"] = fmod(it["s"] + dt * 1.1, bl["len"])
 			var node: MeshInstance3D = it["node"]
-			node.position = Vector3(g.x, pad_y + 0.11, g.y)
+			node.position = _along3(pts, it["s"]) + Vector3(0, 0.105, 0)
+
+
+func _along3(pts: Array, s: float) -> Vector3:
+	var rem := s
+	for i in range(pts.size() - 1):
+		var L: float = (pts[i + 1] - pts[i]).length()
+		if rem <= L or i == pts.size() - 2:
+			return (pts[i] as Vector3).lerp(pts[i + 1], clampf(rem / maxf(L, 0.001), 0.0, 1.0))
+		rem -= L
+	return pts[pts.size() - 1]
 
 
 func _along(pts: Array, s: float) -> Vector2:
@@ -1374,7 +1436,7 @@ func _refresh_chips() -> void:
 const CATALOG := {
 	"extract": [["miner", "Pump Drill", 5], ["harvester", "Kelp Raft", 6]],
 	"process": [["smelter", "Stone Kiln", 10], ["constructor", "Press Works", 20]],
-	"logistics": [["foundation", "Foundation", 2], ["foundation2", "Big Foundation", 6], ["lamp", "Lamp Post", 2]],
+	"logistics": [["belt", "Conveyor", 1], ["foundation", "Foundation", 2], ["foundation2", "Big Foundation", 6], ["lamp", "Lamp Post", 2]],
 	"power": [["", "Tide Mill", 0], ["", "Steam Pipe", 0]],
 	"decor": [["palm", "Palm", 0], ["bush", "Flower Bush", 0], ["rock", "Boulder", 0], ["laundry", "Washing Line", 1]],
 }
@@ -1436,6 +1498,7 @@ func _build_prop(key: String, parent: Node3D) -> Dictionary:
 		"palm": return P4.palm(parent, Vector3.ZERO, randi() % 3)
 		"bush": return P4.bush(parent, Vector3.ZERO, randi() % 3)
 		"rock": return P4.rock(parent, Vector3.ZERO, randi() % 3)
+		"hub": return P4.hub(parent, Vector3.ZERO)
 		"foundation": return P4.foundation(parent, Vector3.ZERO, 1)
 		"foundation2": return P4.foundation(parent, Vector3.ZERO, 2)
 	return {}
@@ -1486,7 +1549,10 @@ func _card(card: Array) -> Control:
 		r3.add_child(turn)
 		var model := Node3D.new()
 		turn.add_child(model)
-		_build_prop(key, model)
+		if key == "belt":
+			BeltSys.build_mesh(model, [Vector3(0, 0, 1.0), Vector3(1.0, 0, 1.0), Vector3(1.6, 0, 0.6), Vector3(2.0, 0, 0.0)], 0.0)
+		else:
+			_build_prop(key, model)
 		var s := float(_size_of(key))
 		model.position = -Vector3(s * 0.5, 0, s * 0.5)
 		var cc := Camera3D.new()
@@ -1504,7 +1570,9 @@ func _card(card: Array) -> Control:
 	var nm := _label(card[1], 11, Color("#3d4a52"), true)
 	nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(nm)
-	if key != "":
+	if key == "belt":
+		b.pressed.connect(_start_belt)
+	elif key != "":
 		b.pressed.connect(_start_placing.bind(key))
 	return b
 
@@ -1518,7 +1586,7 @@ func _toast(s: String) -> void:
 # Placed buildings (move / rotate / remove) and the obstacle map
 # ======================================================================
 var placer
-var belt_obs := []    # [centre, half, rot] for each conveyor tile (real width)
+var belt_tool
 var obstacles := []   # {pos: Vector2, half: Vector2, rot, kind, top, rec?, static?}
 var placed := []      # {key, pos, rot, y, pivot, obstacle}
 var dock: Control
@@ -1533,20 +1601,17 @@ func set_ground_grid(on: bool, step: float, centre: Vector2) -> void:
 
 
 func _register_static() -> void:
-	# Pre-built factory pieces block placement (and can be snapped against).
-	var rects := [[Vector2(13.5, 6.5), Vector2(1.5, 1.5)], [Vector2(9, 9), Vector2(1, 1)], [Vector2(9, 12), Vector2(1, 1)],
-		[Vector2(5.5, 8.5), Vector2(0.5, 0.5)], [Vector2(5.5, 11.5), Vector2(0.5, 0.5)], [Vector2(6.5, 5.5), Vector2(0.4, 0.4)],
-		[Vector2(5.5, 13.5), Vector2(0.4, 0.4)], [Vector2(10.0, 5.5), Vector2(0.9, 0.25)]]
-	for p in [Vector2(11, 10), Vector2(7, 6), Vector2(15, 9), Vector2(14.6, 12.6)]:
-		rects.append([p + Vector2(0.58, 0.5), Vector2(0.15, 0.11)])
-	for r in rects:
+	# Only true decorations stay fixed now (the ore piles).
+	for r in [[Vector2(6.5, 5.5), Vector2(0.4, 0.4)], [Vector2(5.5, 13.5), Vector2(0.4, 0.4)]]:
 		obstacles.append({"pos": r[0], "half": r[1], "rot": 0.0, "kind": "static", "top": pad_y, "static": true})
-	for b in belt_obs:
-		obstacles.append({"pos": b[0], "half": b[1], "rot": b[2], "kind": "belt", "top": pad_y, "static": true})
+	_refresh_occupancy()
 
 
-func _build_placed(key: String, pos: Vector2, rot: float, y: float, pop: bool) -> Dictionary:
-	var f: Array = placer.FOOT[key]
+var _next_id := 1
+
+
+func _build_placed(key: String, pos: Vector2, rot: float, y: float, pop: bool, extra: Dictionary = {}) -> Dictionary:
+	var f: Array = PL.FOOT[key]
 	var pivot := Node3D.new()
 	pivot.position = Vector3(pos.x, y, pos.y)
 	pivot.rotation.y = -rot
@@ -1558,7 +1623,9 @@ func _build_placed(key: String, pos: Vector2, rot: float, y: float, pop: bool) -
 	if not rec.is_empty():
 		_keep_local(rec)
 	var is_found := key.begins_with("foundation")
-	var entry := {"key": key, "pos": pos, "rot": rot, "y": y, "pivot": pivot}
+	var entry := {"id": _next_id, "key": key, "pos": pos, "rot": rot, "y": y, "pivot": pivot,
+		"product": extra.get("product", _default_product(key))}
+	_next_id += 1
 	var ob := {"pos": pos, "half": f[0] * 0.5, "rot": rot, "kind": "foundation" if is_found else "building",
 		"top": y + P4.FOUND_TOP, "rec": entry}
 	entry["obstacle"] = ob
@@ -1566,12 +1633,54 @@ func _build_placed(key: String, pos: Vector2, rot: float, y: float, pop: bool) -
 	placed.append(entry)
 	if pop:
 		_pop(pivot, maxf(f[0].x, f[0].y))
+	if occ_img:
+		_refresh_occupancy()
 	return entry
+
+
+func _default_product(key: String) -> String:
+	match key:
+		"smelter": return "iron_ingot"
+		"constructor": return "iron_plate"
+		"miner": return "ironsand"
+		"harvester": return "kelp"
+	return ""
+
+
+## Move an existing object in place (same identity), then re-route its belts.
+func _move_placed(entry: Dictionary, pos: Vector2, rot: float, y: float) -> void:
+	var pv: Node3D = entry["pivot"]
+	pv.visible = true
+	pv.position = Vector3(pos.x, y, pos.y)
+	pv.rotation.y = -rot
+	entry["pos"] = pos
+	entry["rot"] = rot
+	entry["y"] = y
+	var ob: Dictionary = entry["obstacle"]
+	ob["pos"] = pos
+	ob["rot"] = rot
+	ob["top"] = y + P4.FOUND_TOP
+	for L in lights:
+		if is_instance_valid(L.get("pool")) and pv.is_ancestor_of(L["pool"]):
+			var g: Vector3 = (L["pool"] as Node3D).global_position
+			(L["pool"] as Node3D).global_position = Vector3(g.x, gy(g.x, g.z) + 0.03, g.z)
+	for bl in belts.duplicate():
+		if (bl["la"] != null and bl["la"]["id"] == entry["id"]) or (bl["lb"] != null and bl["lb"]["id"] == entry["id"]):
+			_reroute_belt(bl)
+	_refresh_occupancy()
+	var f: Array = PL.FOOT[entry["key"]]
+	_pop(pv, maxf(f[0].x, f[0].y))
 
 
 func _remove_placed(entry: Dictionary, puff: bool) -> void:
 	obstacles.erase(entry["obstacle"])
 	placed.erase(entry)
+	# belts plugged into it stay where they are, just unplugged
+	for bl in belts:
+		if bl["la"] != null and bl["la"]["id"] == entry["id"]:
+			bl["la"] = null
+		if bl["lb"] != null and bl["lb"]["id"] == entry["id"]:
+			bl["lb"] = null
 	var pv: Node3D = entry["pivot"]
 	if puff:
 		_dust(pv.position, 0.6)
@@ -1580,9 +1689,189 @@ func _remove_placed(entry: Dictionary, puff: bool) -> void:
 		tw.tween_callback(pv.queue_free)
 	else:
 		pv.queue_free()
+	_refresh_occupancy()
 
 
-## Like _keep(), but glows and smoke ride along with the object's node.
+func _entry_by_id(id: int) -> Variant:
+	for e in placed:
+		if e["id"] == id:
+			return e
+	return null
+
+
+## World-space ports of a placed machine: [{pos, dir (outward), y, kind}]
+func ports_of(entry: Dictionary) -> Array:
+	var out := []
+	for pd in PL.PORTS.get(entry["key"], []):
+		var r: float = entry["rot"]
+		out.append({"pos": entry["pos"] + PL._rot2(pd["p"], r), "dir": PL._rot2(pd["d"], r), "y": entry["y"], "kind": pd["k"]})
+	return out
+
+
+func port_taken(entry: Dictionary, i: int) -> bool:
+	for bl in belts:
+		for k in ["la", "lb"]:
+			var l = bl[k]
+			if l != null and l["id"] == entry["id"] and l["port"] == i:
+				return true
+	return false
+
+
+# --- belts ----------------------------------------------------------------
+var belts := []   # {a, da, ya, la, b, db, yb, lb, pts, mesh, items, len, obs}
+var belt_bar: Control
+var selected_belt = null
+
+
+func _link_belt(ea: Dictionary, pa: int, eb: Dictionary, pb: int) -> void:
+	var A: Dictionary = ports_of(ea)[pa]
+	var B: Dictionary = ports_of(eb)[pb]
+	var pts := BeltSys.sample(self, A["pos"], A["dir"], A["y"], B["pos"], -(B["dir"] as Vector2), B["y"])
+	_build_belt(A["pos"], A["dir"], A["y"], {"id": ea["id"], "port": pa}, B["pos"], -(B["dir"] as Vector2), B["y"], {"id": eb["id"], "port": pb}, pts)
+
+
+func _build_belt(a: Vector2, da: Vector2, ya: float, la, b: Vector2, db: Vector2, yb: float, lb, pts: Array) -> Dictionary:
+	var bl := {"a": a, "da": da, "ya": ya, "la": la, "b": b, "db": db, "yb": yb, "lb": lb, "items": []}
+	belts.append(bl)
+	_belt_geometry(bl, pts)
+	return bl
+
+
+func _belt_geometry(bl: Dictionary, pts: Array) -> void:
+	if bl.has("mesh") and is_instance_valid(bl["mesh"]):
+		bl["mesh"].queue_free()
+	for o in bl.get("obs", []):
+		obstacles.erase(o)
+	bl["pts"] = pts
+	bl["len"] = BeltSys.length_of(pts)
+	bl["mesh"] = BeltSys.build_mesh(world, pts, minf(bl["ya"], bl["yb"]))
+	bl["obs"] = BeltSys.obstacles_for(pts)
+	for o in bl["obs"]:
+		o["belt"] = bl
+		obstacles.append(o)
+	# items riding it: whatever the machine at its start makes
+	var item := ""
+	if bl["la"] != null:
+		var src = _entry_by_id(bl["la"]["id"])
+		if src != null:
+			item = src["product"]
+	for it in bl["items"]:
+		it["node"].queue_free()
+	bl["items"] = []
+	if item != "":
+		if not item_meshes.has(item):
+			item_meshes[item] = P4.item_mesh(item)
+		var s := 0.15
+		while s < bl["len"]:
+			var mi := MeshInstance3D.new()
+			mi.mesh = item_meshes[item]
+			mi.material_override = SH.prop_material()
+			world.add_child(mi)
+			bl["items"].append({"s": s, "node": mi})
+			s += 0.55
+	if occ_img:
+		_refresh_occupancy()
+
+
+## Re-plug a belt to wherever its machines' ports are now.
+func _reroute_belt(bl: Dictionary) -> void:
+	if bl["la"] != null:
+		var ea = _entry_by_id(bl["la"]["id"])
+		if ea != null:
+			var A: Dictionary = ports_of(ea)[bl["la"]["port"]]
+			bl["a"] = A["pos"]
+			bl["da"] = A["dir"]
+			bl["ya"] = A["y"]
+	if bl["lb"] != null:
+		var eb = _entry_by_id(bl["lb"]["id"])
+		if eb != null:
+			var B: Dictionary = ports_of(eb)[bl["lb"]["port"]]
+			bl["b"] = B["pos"]
+			bl["db"] = -(B["dir"] as Vector2)
+			bl["yb"] = B["y"]
+	_belt_geometry(bl, BeltSys.sample(self, bl["a"], bl["da"], bl["ya"], bl["b"], bl["db"], bl["yb"]))
+
+
+func _remove_belt(bl: Dictionary) -> void:
+	belts.erase(bl)
+	for o in bl["obs"]:
+		obstacles.erase(o)
+	for it in bl["items"]:
+		it["node"].queue_free()
+	var m: Node3D = bl["mesh"]
+	_dust(m.global_position + Vector3(bl["pts"][bl["pts"].size() / 2]), 0.3)
+	m.queue_free()
+	_refresh_occupancy()
+
+
+func _belt_at(screen: Vector2) -> Variant:
+	var hit := _screen_to_ground(screen)
+	var g := Vector2(hit.x, hit.z)
+	for bl in belts:
+		for o in bl["obs"]:
+			if placer._point_in(g, {"pos": o["pos"], "half": o["half"] + Vector2(0.05, 0.08), "rot": o["rot"]}):
+				return bl
+	return null
+
+
+func _select_belt(bl: Dictionary) -> void:
+	selected_belt = bl
+	belt_bar.visible = true
+	dock.visible = false
+	_toast("Conveyor selected")
+
+
+func _close_belt_bar() -> void:
+	selected_belt = null
+	belt_bar.visible = false
+	dock.visible = true
+
+
+# --- grass occupancy -------------------------------------------------------
+var occ_img: Image
+var occ_tex: ImageTexture
+const OCC_RES := 8   # pixels per tile
+
+
+func _setup_occupancy() -> void:
+	occ_img = Image.create(N * OCC_RES, N * OCC_RES, false, Image.FORMAT_L8)
+	occ_tex = ImageTexture.create_from_image(occ_img)
+	for c in world.get_children():
+		if c.has_meta("grass"):
+			var m: ShaderMaterial = (c as GeometryInstance3D).material_override
+			m.set_shader_parameter("occ", occ_tex)
+			m.set_shader_parameter("occ_n", float(N))
+			m.set_shader_parameter("use_occ", true)
+	_refresh_occupancy()
+
+
+## Paint every footprint (buildings, foundations, belts) into the grass mask.
+func _refresh_occupancy() -> void:
+	if occ_img == null:
+		return
+	occ_img.fill(Color.BLACK)
+	var px := 1.0 / OCC_RES
+	for o in obstacles:
+		var h: Vector2 = o["half"] + Vector2(0.04, 0.04)
+		var r: float = o["rot"]
+		var ext := absf(h.x * cos(r)) + absf(h.y * sin(r))
+		var eyt := absf(h.x * sin(r)) + absf(h.y * cos(r))
+		var p: Vector2 = o["pos"]
+		var x0 := maxi(0, int((p.x - ext) * OCC_RES))
+		var x1 := mini(N * OCC_RES - 1, int((p.x + ext) * OCC_RES) + 1)
+		var y0 := maxi(0, int((p.y - eyt) * OCC_RES))
+		var y1 := mini(N * OCC_RES - 1, int((p.y + eyt) * OCC_RES) + 1)
+		var c := cos(-r)
+		var sn := sin(-r)
+		for yy in range(y0, y1 + 1):
+			for xx in range(x0, x1 + 1):
+				var d := Vector2((xx + 0.5) * px, (yy + 0.5) * px) - p
+				var l := Vector2(d.x * c - d.y * sn, d.x * sn + d.y * c)
+				if absf(l.x) <= h.x and absf(l.y) <= h.y:
+					occ_img.set_pixel(xx, yy, Color.WHITE)
+	occ_tex.update(occ_img)
+
+
 func _keep_local(rec: Dictionary) -> void:
 	var root: Node3D = rec["node"]
 	anims.append_array(rec["anim"])
@@ -1646,6 +1935,21 @@ func _dust(at: Vector3, r: float) -> void:
 		dt2.chain().tween_callback(sp.queue_free)
 
 
+func _start_belt() -> void:
+	_close_drawer()
+	_close_belt_bar()
+	_placing_changed(true)
+	belt_tool.begin()
+
+
+func _active_tool():
+	if placer != null and placer.active:
+		return placer
+	if belt_tool != null and belt_tool.active:
+		return belt_tool
+	return null
+
+
 func _start_placing(key: String) -> void:
 	_close_drawer()
 	_placing_changed(true)
@@ -1707,38 +2011,48 @@ func _pan_by(screen_delta: Vector2) -> Vector3:
 func _unhandled_input(ev: InputEvent) -> void:
 	if not loaded:
 		return
-	var placing_now: bool = placer != null and placer.active
+	var tool = _active_tool()
 	if ev is InputEventScreenTouch:
 		if ev.pressed:
 			touches[ev.index] = ev.position
 			moved[ev.index] = 0.0
 			pan_vel = Vector3.ZERO
 			two_prev = []
-			if placing_now and touches.size() == 1:
-				placer.touch_down(ev.position)
-			elif placing_now and touches.size() >= 2:
-				placer.second_finger()
+			if tool != null:
+				if touches.size() == 1:
+					tool.touch_down(ev.position)
+				else:
+					tool.second_finger()
 		else:
 			var was_single := touches.size() == 1
 			var tap: bool = was_single and moved.get(ev.index, 0.0) < 8.0
 			touches.erase(ev.index)
 			moved.erase(ev.index)
 			two_prev = []
-			if placing_now:
+			if tool != null:
 				if was_single:
-					placer.touch_up(ev.position)
+					tool.touch_up(ev.position)
 			elif tap and drawer_open != "":
 				_close_drawer()
 			elif tap:
 				var e = _placed_at(ev.position)
 				if e != null:
+					_close_belt_bar()
 					_placing_changed(true)
 					placer.begin(e["key"], e)
+				else:
+					var bl = _belt_at(ev.position)
+					if bl != null:
+						_select_belt(bl)
+					elif selected_belt != null:
+						_close_belt_bar()
 	elif ev is InputEventScreenDrag:
 		var prev: Vector2 = touches.get(ev.index, ev.position)
 		touches[ev.index] = ev.position
 		moved[ev.index] = moved.get(ev.index, 0.0) + ev.relative.length()
 		if touches.size() >= 2:
+			if tool != null:
+				tool.second_finger()
 			# two fingers: twist turns, pinch zooms, moving together pans
 			var ps: Array = touches.values()
 			var a: Vector2 = ps[0]
@@ -1753,8 +2067,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 					dist *= v0.length() / v1.length()
 				target += _pan_by((a + b2) * 0.5 - (pa + pb) * 0.5)
 			two_prev = [a, b2]
-		elif placing_now:
-			placer.touch_drag(ev.position, ev.position - prev)
+		elif tool != null:
+			tool.touch_drag(ev.position, ev.position - prev)
 		else:
 			var d := _pan_by(ev.position - prev)
 			target += d
@@ -1766,6 +2080,24 @@ func _unhandled_input(ev: InputEvent) -> void:
 			dist *= 1.1
 	elif ev is InputEventMouseMotion and (ev.button_mask & MOUSE_BUTTON_MASK_RIGHT):
 		yaw -= ev.relative.x * 0.01
+
+
+func _build_belt_bar() -> void:
+	belt_bar = HBoxContainer.new()
+	belt_bar.anchor_top = 1.0
+	belt_bar.anchor_bottom = 1.0
+	belt_bar.anchor_right = 1.0
+	belt_bar.offset_top = -66
+	belt_bar.offset_bottom = -12
+	belt_bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	belt_bar.add_theme_constant_override("separation", 10)
+	belt_bar.visible = false
+	ui.add_child(belt_bar)
+	belt_bar.add_child(_round_button(48, placer._ic_trash, func():
+		if selected_belt != null:
+			_remove_belt(selected_belt)
+		_close_belt_bar()))
+	belt_bar.add_child(_round_button(48, placer._ic_x, _close_belt_bar))
 
 
 func _shot(after: float, path: String) -> void:
@@ -1875,6 +2207,7 @@ func _find_free(size: Vector2) -> Vector2:
 func _place_test() -> void:
 	await get_tree().process_frame
 	var res := {}
+	var base := placed.size()
 	# 1) a foundation somewhere free
 	_start_placing("foundation")
 	var spot := _find_free(Vector2(3, 1))
@@ -1883,19 +2216,19 @@ func _place_test() -> void:
 	placer._update()
 	var f1: Vector2 = placer.pos
 	placer.confirm()
-	res["placed_1"] = placed.size() == 1
+	res["placed_1"] = placed.size() == base + 1
 	# 2) second foundation dropped near the first's east edge clicks into the slot
 	_start_placing("foundation")
 	placer.raw = f1 + Vector2(1.15, 0.2)
 	placer._update()
 	res["edge_snap"] = placer.pos.distance_to(f1 + Vector2(1, 0)) < 0.01
 	placer.confirm()
-	res["placed_2"] = placed.size() == 2
+	res["placed_2"] = placed.size() == base + 2
 	# 3) a lamp on the first foundation sits on its top and uses its grid
 	_start_placing("lamp")
 	placer.raw = f1 + Vector2(0.1, 0.05)
 	placer._update()
-	res["on_foundation"] = placer.on_foundation != null and absf(placer.y - (placed[0]["y"] + P4.FOUND_TOP)) < 0.001
+	res["on_foundation"] = placer.on_foundation != null and absf(placer.y - (placed[base]["y"] + P4.FOUND_TOP)) < 0.001
 	placer.rotate_step(1.0)
 	res["rot90_on_foundation"] = absf(placer.rot - PI / 2.0) < 0.01
 	placer.confirm()
@@ -1929,10 +2262,14 @@ func _place_test() -> void:
 	# 6) conveyors: a lamp just beside one is green; overlapping it is yellow but allowed
 	_start_placing("lamp")
 	placer.snap_i = 1   # Free
-	placer.raw = Vector2(11.5, 9.0)
+	var bp: Array = belts[0]["pts"]
+	var bm: Vector3 = bp[bp.size() / 2]
+	var tg: Vector3 = (bp[bp.size() / 2 + 1] - bp[bp.size() / 2 - 1]).normalized()
+	var nrm := Vector2(-tg.z, tg.x)
+	placer.raw = Vector2(bm.x, bm.z) + nrm * (0.31 + 0.11 + 0.08)
 	placer._update()
 	res["lamp_beside_belt_green"] = placer.state == placer.OK
-	placer.raw = Vector2(11.5, 8.6)
+	placer.raw = Vector2(bm.x, bm.z) + nrm * 0.2
 	placer._update()
 	res["lamp_on_belt_yellow_ok"] = placer.state == placer.TOUCHING and placer.valid
 	placer.cancel()
@@ -1944,7 +2281,7 @@ func _place_test() -> void:
 	placer.cancel()
 	# 8) magnet: a palm dropped 0.15 off the foundation's edge pulls flush against it
 	_start_placing("palm")
-	var fo: Dictionary = placed[0]["obstacle"]
+	var fo: Dictionary = placed[base]["obstacle"]
 	var fp: Vector2 = fo["pos"]
 	placer.raw_rot = 0.0
 	placer.raw = fp + Vector2(0.0, 0.5 + 0.175 + 0.15)
@@ -1971,18 +2308,18 @@ func _place_test() -> void:
 	placer.cancel()
 	# 10) tap the second foundation through the real input path -> edit -> remove
 	await get_tree().process_frame
-	var target_p: Vector2 = placed[1]["pos"]
+	var target_p: Vector2 = placed[base + 1]["pos"]
 	cur_target = Vector3(target_p.x, pad_y, target_p.y)
 	target = cur_target
 	for i in range(30):
 		await get_tree().process_frame
-	var sp := cam.unproject_position(Vector3(target_p.x, placed[1]["y"] + 0.1, target_p.y))
+	var sp := cam.unproject_position(Vector3(target_p.x, placed[base + 1]["y"] + 0.1, target_p.y))
 	await _touch_ev(0, sp, true)
 	await _touch_ev(0, sp, false)
 	res["tap_selects"] = placer.active and placer.editing != null
 	if placer.editing != null:
 		placer.remove_selected()
-	res["removed"] = placed.size() == 2   # foundation 1 + lamp remain
+	res["removed"] = placed.size() == base + 2   # foundation 1 + lamp remain
 	var ok := true
 	for k in res:
 		ok = ok and res[k]
@@ -2014,3 +2351,94 @@ func _build_shot() -> void:
 	cur_target = target
 	dist = 15.0
 	cur_dist = dist
+
+
+func _tap_world(p3: Vector3) -> void:
+	cur_target = Vector3(p3.x, pad_y, p3.z)
+	target = cur_target
+	for i in range(30):
+		await get_tree().process_frame
+	var sp := cam.unproject_position(p3)
+	await _touch_ev(0, sp, true)
+	await _touch_ev(0, sp, false)
+
+
+func _belt_test() -> void:
+	await get_tree().process_frame
+	for i in range(40):
+		await get_tree().process_frame
+	var res := {}
+	var sm = null
+	for e in placed:
+		if e["key"] == "smelter":
+			sm = e
+	# 1) ports land exactly where the old conveyor ends were
+	res["smelter_out_port"] = (ports_of(sm)[1]["pos"] as Vector2).distance_to(Vector2(10, 8.5)) < 0.001
+	res["four_start_belts"] = belts.size() == 4
+	res["belt1_ends"] = (belts[0]["a"] as Vector2).distance_to(Vector2(6, 8.5)) < 0.001 and (belts[0]["b"] as Vector2).distance_to(Vector2(8, 8.5)) < 0.001
+	res["items_on_belt"] = belts[0]["items"].size() > 0
+	# 2) move the smelter through the real tap path; belts follow its ports
+	await _tap_world(Vector3(9, pad_y + 0.3, 9))
+	res["tap_selects_smelter"] = placer.active and placer.editing == sm
+	placer.raw = Vector2(9, 7)
+	placer._update()
+	res["new_spot_ok"] = placer.state != placer.BLOCKED
+	var want: Vector2 = placer.pos   # where the placer (grid + magnet) put it
+	placer.confirm()
+	print("moved smelter to ", sm["pos"], " (asked for (9, 7))")
+	res["same_object_moved"] = placed.has(sm) and (sm["pos"] as Vector2).distance_to(want) < 0.001 and (sm["pos"] as Vector2).distance_to(Vector2(9, 9)) > 1.5
+	var pin: Vector2 = ports_of(sm)[0]["pos"]
+	var pout: Vector2 = ports_of(sm)[1]["pos"]
+	var into_ok := false
+	var out_ok := false
+	for bl in belts:
+		if bl["lb"] != null and bl["lb"]["id"] == sm["id"]:
+			into_ok = (bl["b"] as Vector2).distance_to(pin) < 0.001 and (bl["pts"][bl["pts"].size() - 1] as Vector3).distance_to(Vector3(pin.x, bl["yb"], pin.y)) < 0.01
+		if bl["la"] != null and bl["la"]["id"] == sm["id"]:
+			out_ok = (bl["a"] as Vector2).distance_to(pout) < 0.001
+	res["belts_follow"] = into_ok and out_ok
+	# 3) the old spot is free again (and grass grows back there)
+	_start_placing("smelter")
+	placer.raw = Vector2(9, 9)
+	placer._update()
+	res["old_spot_not_blocked"] = placer.state != placer.BLOCKED
+	print("old spot state=", placer.state)
+	placer.cancel()
+	res["grass_back_old"] = occ_img.get_pixel(9 * OCC_RES, int(9.6 * OCC_RES)).r < 0.5
+	res["no_grass_new"] = occ_img.get_pixel(9 * OCC_RES, 7 * OCC_RES).r > 0.5
+	# 4) pinch while drawing a belt leaves the end where it was
+	_start_belt()
+	belt_tool.a_raw = Vector2(13.75, 10.5)
+	belt_tool._update()
+	var a0: Vector2 = belt_tool.a
+	var c := Vector2(150, 190)
+	await _touch_ev(0, c, true)
+	await _drag_ev([[0, c, c + Vector2(14, 0)]])
+	await _touch_ev(1, c + Vector2(60, 0), true)
+	await _drag_ev([[0, c + Vector2(14, 0), c + Vector2(-40, 0)], [1, c + Vector2(60, 0), c + Vector2(120, 0)]])
+	await _touch_ev(1, c + Vector2(120, 0), false)
+	await _touch_ev(0, c + Vector2(-40, 0), false)
+	res["pinch_keeps_belt_end"] = belt_tool.a.distance_to(a0) < 0.001
+	# 5) draw a free belt and build it
+	belt_tool.next_or_build()
+	belt_tool.b_raw = Vector2(15.75, 10.75)
+	belt_tool._update()
+	res["draw_valid"] = belt_tool.state != 2
+	var before := belts.size()
+	belt_tool.next_or_build()
+	belt_tool.end()
+	res["belt_built"] = belts.size() == before + 1
+	# 6) tap it and remove it
+	var nb: Dictionary = belts[belts.size() - 1]
+	var mid: Vector3 = nb["pts"][nb["pts"].size() / 2]
+	await _tap_world(mid + Vector3(0, 0.1, 0))
+	res["tap_selects_belt"] = selected_belt == nb
+	if selected_belt != null:
+		_remove_belt(selected_belt)
+		_close_belt_bar()
+	res["belt_removed"] = belts.size() == before
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("BELTTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()

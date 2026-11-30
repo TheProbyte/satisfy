@@ -18,6 +18,18 @@ const FOOT := {
 	"rock": [Vector2(0.6, 0.5), Vector2(0.55, 0.55)],
 	"foundation": [Vector2(1, 1), Vector2(0.5, 0.5)],
 	"foundation2": [Vector2(2, 2), Vector2(1, 1)],
+	"hub": [Vector2(3, 3), Vector2(1.5, 1.5)],
+}
+# Machine ports in the footprint's own frame (centre-relative, before rotation).
+# `d` points outward from the machine. Belts leave "out" ports and enter "in" ports.
+const PORTS := {
+	"miner": [{"p": Vector2(0.5, 0), "d": Vector2(1, 0), "k": "out"}],
+	"harvester": [{"p": Vector2(0.5, 0), "d": Vector2(1, 0), "k": "out"}],
+	"smelter": [{"p": Vector2(-1, -0.5), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(1, -0.5), "d": Vector2(1, 0), "k": "out"}],
+	"constructor": [{"p": Vector2(-1, -0.5), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(1, -0.5), "d": Vector2(1, 0), "k": "out"}],
+	"hub": [{"p": Vector2(-1, 1.5), "d": Vector2(0, 1), "k": "in"}, {"p": Vector2(0, 1.5), "d": Vector2(0, 1), "k": "in"},
+		{"p": Vector2(1, 1.5), "d": Vector2(0, 1), "k": "in"}, {"p": Vector2(-1.5, 0.4), "d": Vector2(-1, 0), "k": "in"},
+		{"p": Vector2(-1.5, -0.6), "d": Vector2(-1, 0), "k": "in"}],
 }
 const SNAPS := ["Grid", "Free"]
 const STEP := {"Grid": 0.25, "Free": 0.0}
@@ -165,7 +177,7 @@ func begin(k: String, edit_rec = null) -> void:
 	outline.visible = true
 	bar.visible = true
 	handle.visible = true
-	remove_btn.visible = editing != null
+	remove_btn.visible = editing != null and key != "hub"
 	_update()
 
 
@@ -198,8 +210,11 @@ func confirm() -> void:
 	var yy := y
 	var old = editing
 	if old != null:
-		game._remove_placed(old, false)
+		# move in place: same object, so belts attached to it can follow
 		editing = null
+		cancel()
+		game._move_placed(old, p, r, yy)
+		return
 	cancel()
 	game._build_placed(k, p, r, yy, true)
 
@@ -330,6 +345,8 @@ func _magnet(p: Vector2, gh: Vector2, r: float) -> Array:
 	for o in game.obstacles:
 		if editing != null and o.get("rec") == editing:
 			continue
+		if o["kind"] == "belt":
+			continue   # curvy and they re-route: never a magnet
 		var orot: float = o["rot"]
 		var rel := wrapf(r - orot, -PI, PI)
 		var off90 := absf(fposmod(rel + PI / 4.0, PI / 2.0) - PI / 4.0)
