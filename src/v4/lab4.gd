@@ -149,6 +149,12 @@ func _ready() -> void:
 		_open_drawer(_args["drawer"])
 	if _args.has("ghost"):
 		_start_placing(_args["ghost"])
+		if _args.has("ghostat"):
+			var gv: PackedStringArray = _args["ghostat"].split(",")
+			placer.raw = Vector2(float(gv[0]), float(gv[1]))
+			placer._update()
+			target = Vector3(placer.raw.x, pad_y, placer.raw.y)
+			cur_target = target
 	if _args.has("drawertest"):
 		_drawer_test()
 	if _args.has("gesturetest"):
@@ -246,6 +252,11 @@ func _set_progress(f: float, msg: String = "") -> void:
 
 
 func _hide_loading() -> void:
+	# let touches through immediately; the fade is only cosmetic
+	_loading.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for c in _loading.get_children():
+		if c is Control:
+			(c as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var tw := create_tween()
 	tw.tween_property(_loading, "modulate:a", 0.0, 0.5)
 	tw.tween_callback(func(): _loading.get_parent().queue_free())
@@ -510,10 +521,13 @@ func _chain(bk: Kit, cells: Array, exit_dir: int, item: String) -> void:
 		var cc := Vector2(cells[i]) + Vector2(0.5, 0.5)
 		if di == o:
 			P4.belt_straight(bk, cells[i], o, pad_y)
+			var ang: float = [0.0, PI / 2.0, PI, -PI / 2.0][o]
+			belt_obs.append([cc, Vector2(0.5, 0.31), ang])
 			pts.append(cc - DV[di] * 0.5)
 			pts.append(cc + DV[o] * 0.5)
 		else:
 			pts.append_array(P4.belt_corner(bk, cells[i], di, o, pad_y))
+			belt_obs.append([cc, Vector2(0.4, 0.4), 0.0])
 	if not item_meshes.has(item):
 		item_meshes[item] = P4.item_mesh(item)
 	var items := []
@@ -1504,11 +1518,18 @@ func _toast(s: String) -> void:
 # Placed buildings (move / rotate / remove) and the obstacle map
 # ======================================================================
 var placer
+var belt_obs := []    # [centre, half, rot] for each conveyor tile (real width)
 var obstacles := []   # {pos: Vector2, half: Vector2, rot, kind, top, rec?, static?}
 var placed := []      # {key, pos, rot, y, pivot, obstacle}
 var dock: Control
 var view_slider: VSlider
 var view_slider_box: Control
+
+
+func set_ground_grid(on: bool, step: float, centre: Vector2) -> void:
+	ground_mat.set_shader_parameter("grid_on", on)
+	ground_mat.set_shader_parameter("grid_step", step)
+	ground_mat.set_shader_parameter("grid_centre", centre)
 
 
 func _register_static() -> void:
@@ -1517,11 +1538,11 @@ func _register_static() -> void:
 		[Vector2(5.5, 8.5), Vector2(0.5, 0.5)], [Vector2(5.5, 11.5), Vector2(0.5, 0.5)], [Vector2(6.5, 5.5), Vector2(0.4, 0.4)],
 		[Vector2(5.5, 13.5), Vector2(0.4, 0.4)], [Vector2(10.0, 5.5), Vector2(0.9, 0.25)]]
 	for p in [Vector2(11, 10), Vector2(7, 6), Vector2(15, 9), Vector2(14.6, 12.6)]:
-		rects.append([p + Vector2(0.55, 0.5), Vector2(0.2, 0.2)])
-	for c in blocked.keys():
-		rects.append([Vector2(c) + Vector2(0.5, 0.5), Vector2(0.5, 0.5)])
+		rects.append([p + Vector2(0.58, 0.5), Vector2(0.15, 0.11)])
 	for r in rects:
 		obstacles.append({"pos": r[0], "half": r[1], "rot": 0.0, "kind": "static", "top": pad_y, "static": true})
+	for b in belt_obs:
+		obstacles.append({"pos": b[0], "half": b[1], "rot": b[2], "kind": "belt", "top": pad_y, "static": true})
 
 
 func _build_placed(key: String, pos: Vector2, rot: float, y: float, pop: bool) -> Dictionary:
@@ -1695,6 +1716,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 			two_prev = []
 			if placing_now and touches.size() == 1:
 				placer.touch_down(ev.position)
+			elif placing_now and touches.size() >= 2:
+				placer.second_finger()
 		else:
 			var was_single := touches.size() == 1
 			var tap: bool = was_single and moved.get(ev.index, 0.0) < 8.0
@@ -1884,15 +1907,69 @@ func _place_test() -> void:
 	placer.cancel()
 	# 5) fine snap = quarter tiles, 15 degree steps on open ground
 	_start_placing("palm")
-	placer.raw = spot + Vector2(0.37, 3.11)
+	var open_spot := Vector2(-1, -1)
+	for j in range(2, 22):
+		for i in range(2, 22):
+			var q := Vector2(i + 0.37, j + 0.11)
+			var clear := true
+			for o in obstacles:
+				if (o["pos"] as Vector2).distance_to(q) < 2.2:
+					clear = false
+					break
+			if clear and sample.call(q.x, q.y) > water + 0.03 and open_spot.x < 0:
+				open_spot = q
+	placer.raw = open_spot
 	placer._update()
-	var fr: Vector2 = placer.pos - Vector2(0.3, 0.3)
-	res["fine_grid"] = absf(fr.x * 4.0 - round(fr.x * 4.0)) < 0.01 and absf(fr.y * 4.0 - round(fr.y * 4.0)) < 0.01
+	var fr: Vector2 = placer.pos - Vector2(0.175, 0.175)
+	res["grid_quarter_tiles"] = absf(fr.x * 4.0 - round(fr.x * 4.0)) < 0.01 and absf(fr.y * 4.0 - round(fr.y * 4.0)) < 0.01
 	var r_before: float = placer.rot
 	placer.rotate_step(1.0)
 	res["rot15"] = absf(rad_to_deg(placer.rot - r_before) - 15.0) < 0.1
 	placer.cancel()
-	# 6) tap the second foundation through the real input path -> edit -> remove
+	# 6) conveyors: a lamp just beside one is green; overlapping it is yellow but allowed
+	_start_placing("lamp")
+	placer.snap_i = 1   # Free
+	placer.raw = Vector2(11.5, 9.0)
+	placer._update()
+	res["lamp_beside_belt_green"] = placer.state == placer.OK
+	placer.raw = Vector2(11.5, 8.6)
+	placer._update()
+	res["lamp_on_belt_yellow_ok"] = placer.state == placer.TOUCHING and placer.valid
+	placer.cancel()
+	# 7) deep inside another building is red
+	_start_placing("lamp")
+	placer.raw = Vector2(13.5, 6.5)
+	placer._update()
+	res["inside_building_red"] = placer.state == placer.BLOCKED
+	placer.cancel()
+	# 8) magnet: a palm dropped 0.15 off the foundation's edge pulls flush against it
+	_start_placing("palm")
+	var fo: Dictionary = placed[0]["obstacle"]
+	var fp: Vector2 = fo["pos"]
+	placer.raw_rot = 0.0
+	placer.raw = fp + Vector2(0.0, 0.5 + 0.175 + 0.15)
+	placer._update()
+	res["magnet_flush"] = absf(placer.pos.y - (fp.y + 0.5 + 0.175)) < 0.01
+	placer.cancel()
+	placer.snap_i = 0
+	# 9) pinch-zoom while placing must not move the ghost
+	_start_placing("lamp")
+	placer.raw = spot + Vector2(0, 3)
+	placer._update()
+	var before: Vector2 = placer.pos
+	placer.handle.visible = false
+	var c := Vector2(150, 190)
+	await _touch_ev(0, c, true)
+	await _drag_ev([[0, c, c + Vector2(12, 0)]])
+	await _touch_ev(1, c + Vector2(60, 0), true)
+	await _drag_ev([[0, c + Vector2(12, 0), c + Vector2(-40, 0)], [1, c + Vector2(60, 0), c + Vector2(120, 0)]])
+	await _touch_ev(1, c + Vector2(120, 0), false)
+	await _touch_ev(0, c + Vector2(-40, 0), false)
+	res["pinch_keeps_ghost"] = placer.pos.distance_to(before) < 0.01
+	if not res["pinch_keeps_ghost"]:
+		print("pinch debug before=", before, " after=", placer.pos, " multi=", placer.multi)
+	placer.cancel()
+	# 10) tap the second foundation through the real input path -> edit -> remove
 	await get_tree().process_frame
 	var target_p: Vector2 = placed[1]["pos"]
 	cur_target = Vector3(target_p.x, pad_y, target_p.y)

@@ -19,11 +19,14 @@ swaying grass and flowers, a sea that runs to the horizon under a real sky, no p
 rotating never changes the perspective by accident.
 
 **Building:** pick a card, then the ghost appears. Drag anywhere to slide it (like a trackpad, so your
-finger never hides it) or tap to jump it. Spin it with the round handle beside it or the rotate
-buttons. **Snap** cycles Fine (quarter tiles, 15 degrees) / Tile (whole tiles, 90 degrees) / Free. Nothing is
-built until you press the check. **Foundations** (Logistics tab) click edge-to-edge onto each other, and
-anything placed on a foundation snaps to its grid, height and rotation. Tap something you built to
-move, rotate or remove it.
+finger never hides it) or tap to jump it; pinching/twisting to look closer never moves it. Spin it
+with the round handle or the rotate buttons. **Snap** toggles Grid (quarter tiles, 15 degrees, painted
+on the ground so it follows every slope) and Free. Things **magnet** flush against, or into line with,
+nearby objects. Colours work like Satisfactory: **green** clear, **yellow** touching something but
+still allowed (conveyors only ever go yellow), **red** not allowed (water, off the map, or deep inside
+another building). Nothing is built until you press the check. **Foundations** (Logistics) click
+edge-to-edge, and anything placed on one snaps to its grid, height and rotation. Tap something you
+built to move, rotate or remove it.
 
 **Floating controls:** goal card top-left; time (Morning, Noon, Sunset, Night, Cycle) and sky
 (Clear, Rain, Mist, Storm) buttons top-right; five round category buttons at the bottom.

@@ -121,6 +121,9 @@ render_mode cull_back, diffuse_lambert_wrap;
 uniform sampler2D hmap : filter_nearest, repeat_disable;
 uniform float N = 24.0;
 uniform float water = 0.46;
+uniform bool grid_on = false;
+uniform float grid_step = 0.25;
+uniform vec2 grid_centre = vec2(0.0);
 """ + COMMON + """
 varying vec3 wpos;
 void vertex() { wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
@@ -153,6 +156,16 @@ void fragment() {
 		c = mix(c, vec3(0.55, 0.64, 0.72), pd * 0.7);
 		c = mix(c, vec3(0.9, 0.95, 1.0), pd * ring * 0.5);
 		rough = mix(rough, 0.08, pd);
+	}
+	if (grid_on) {
+		// placement grid painted straight onto the terrain, so it follows every slope
+		vec2 g = abs(fract(q / grid_step + 0.5) - 0.5) * grid_step;
+		float w = max(fwidth(q.x), 0.008);
+		float line = 1.0 - smoothstep(0.0, w, min(g.x, g.y));
+		vec2 gt = abs(fract(q + 0.5) - 0.5);
+		float major = 1.0 - smoothstep(0.0, w * 1.6, min(gt.x, gt.y));
+		float fade = 1.0 - smoothstep(1.2, 3.8, length(q - grid_centre));
+		c = mix(c, vec3(1.0), max(line * 0.32, major * 0.55) * fade);
 	}
 	ALBEDO = lin(c);
 	ROUGHNESS = rough;

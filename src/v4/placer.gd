@@ -11,17 +11,21 @@ const FOOT := {
 	"harvester": [Vector2(1, 1), Vector2(0.5, 0.5)],
 	"smelter": [Vector2(2, 2), Vector2(1, 1)],
 	"constructor": [Vector2(2, 2), Vector2(1, 1)],
-	"lamp": [Vector2(0.5, 0.5), Vector2(0.55, 0.5)],
+	"lamp": [Vector2(0.3, 0.22), Vector2(0.58, 0.5)],
 	"laundry": [Vector2(1.8, 0.4), Vector2(1.0, 0.5)],
-	"palm": [Vector2(0.6, 0.6), Vector2(0.5, 0.5)],
-	"bush": [Vector2(0.6, 0.6), Vector2(0.5, 0.5)],
-	"rock": [Vector2(0.7, 0.6), Vector2(0.55, 0.55)],
+	"palm": [Vector2(0.35, 0.35), Vector2(0.5, 0.5)],
+	"bush": [Vector2(0.5, 0.5), Vector2(0.5, 0.5)],
+	"rock": [Vector2(0.6, 0.5), Vector2(0.55, 0.55)],
 	"foundation": [Vector2(1, 1), Vector2(0.5, 0.5)],
 	"foundation2": [Vector2(2, 2), Vector2(1, 1)],
 }
-const SNAPS := ["Fine", "Tile", "Free"]
-const STEP := {"Fine": 0.25, "Tile": 1.0, "Free": 0.0}
-const ROT_STEP := {"Fine": 15.0, "Tile": 90.0, "Free": 15.0}
+const SNAPS := ["Grid", "Free"]
+const STEP := {"Grid": 0.25, "Free": 0.0}
+const ROT_STEP := {"Grid": 15.0, "Free": 15.0}
+const MAGNET := 0.22      # tiles: how close an edge must be to pull flush
+const OK := 0
+const TOUCHING := 1       # yellow: physically touching something, still allowed
+const BLOCKED := 2        # red: not allowed
 
 var game
 var active := false
@@ -33,6 +37,9 @@ var rot := 0.0            # radians, around +y
 var raw_rot := 0.0
 var y := 0.0
 var valid := false
+var state := OK
+var raw_at_touch := Vector2.ZERO
+var multi := false        # a second finger joined this gesture: ignore it for the ghost
 var snap_i := 0
 var on_foundation = null
 
@@ -170,6 +177,8 @@ func cancel(notify: bool = true) -> void:
 		editing["pivot"].visible = true
 	editing = null
 	active = false
+	if game and game.has_method("set_ground_grid"):
+		game.set_ground_grid(false, 0.25, Vector2.ZERO)
 	if grid:
 		grid.visible = false
 		outline.visible = false
@@ -237,7 +246,6 @@ func _update() -> void:
 	on_foundation = null
 	var frame_origin := Vector2.ZERO
 	var frame_rot := 0.0
-	# Buildings over a foundation adopt its grid and orientation.
 	if not is_found:
 		for o in game.obstacles:
 			if o["kind"] == "foundation" and _point_in(raw, o):
@@ -255,6 +263,10 @@ func _update() -> void:
 		rot = snappedf(raw_rot, deg_to_rad(ROT_STEP[snap]))
 	if step > 0.0:
 		pos = _grid_snap(raw, size, rot, frame_origin, frame_rot, step)
+	# Magnet: pull flush against / line up with nearby things (both modes).
+	var mag := _magnet(pos, size * 0.5, rot)
+	pos = mag[0]
+	rot = mag[1]
 	# New foundations click edge-to-edge onto nearby foundations.
 	if is_found:
 		var best := 1e9
@@ -272,29 +284,85 @@ func _update() -> void:
 					best = dd
 					pos = slot
 					rot = o["rot"]
-	# height: on a foundation top, otherwise the ground
 	if on_foundation != null:
 		y = on_foundation["top"]
 	else:
 		y = game.gy(pos.x, pos.y)
-	valid = _check(pos, size, rot, is_found)
-	# visuals
+	state = _check(pos, size, rot, is_found)
+	valid = state != BLOCKED
+	var tints := [Color(0.7, 1.0, 0.85), Color(1.0, 0.9, 0.45), Color(1.0, 0.5, 0.45)]
+	var edges := [Color(0.45, 1.0, 0.75), Color(1.0, 0.85, 0.3), Color(1.0, 0.45, 0.4)]
+	var tint: Color = tints[state]
 	ghost.position = Vector3(pos.x, y + 0.02, pos.y)
 	ghost.rotation = Vector3(0, -rot, 0)
-	ghost_mat.albedo_color = Color(0.7, 1.0, 0.85, 0.55) if valid else Color(1.0, 0.55, 0.5, 0.55)
+	ghost_mat.albedo_color = Color(tint.r, tint.g, tint.b, 0.55)
 	outline.position = Vector3(pos.x, y + 0.03, pos.y)
 	outline.rotation = Vector3(0, -rot, 0)
 	(outline.mesh as PlaneMesh).size = size + Vector2(0.16, 0.16)
 	outline_mat.set_shader_parameter("half_size", size * 0.5)
-	outline_mat.set_shader_parameter("tint", Color(0.45, 1.0, 0.75) if valid else Color(1.0, 0.45, 0.4))
-	grid.position = Vector3(pos.x, y + 0.025, pos.y)
+	outline_mat.set_shader_parameter("tint", edges[state])
+	# grid: painted onto the terrain (visible on every height); a flat
+	# overlay is only used on top of a foundation
+	var show_grid := snap != "Free" or on_foundation != null
+	var gstep := step if step > 0.0 else 0.25
+	game.set_ground_grid(show_grid and on_foundation == null, gstep, pos)
+	grid.visible = show_grid and on_foundation != null
+	grid.position = Vector3(pos.x, y + 0.012, pos.y)
 	grid_mat.set_shader_parameter("origin", frame_origin)
-	grid_mat.set_shader_parameter("rot", frame_rot if on_foundation != null else 0.0)
-	grid_mat.set_shader_parameter("step", step if step > 0.0 else 0.25)
+	grid_mat.set_shader_parameter("rot", frame_rot)
+	grid_mat.set_shader_parameter("step", gstep)
 	grid_mat.set_shader_parameter("centre", pos)
-	grid.visible = snap != "Free" or on_foundation != null
-	place_btn.disabled = not valid
-	hint.text = ("On a foundation" if on_foundation != null else "Drag to slide, tap to jump") + ("" if valid else "   (blocked)")
+	place_btn.get_meta("icon").queue_redraw()
+	var msg := "On a foundation" if on_foundation != null else "Drag to slide, tap to jump"
+	if state == TOUCHING:
+		msg = "Touching something - you can still place it"
+	elif state == BLOCKED:
+		msg = "Can't build here"
+	hint.text = msg
+
+
+## Pull the footprint flush against, or into line with, nearby objects.
+func _magnet(p: Vector2, gh: Vector2, r: float) -> Array:
+	var best_x := MAGNET
+	var best_y := MAGNET
+	var out := p
+	var out_rot := r
+	for o in game.obstacles:
+		if editing != null and o.get("rec") == editing:
+			continue
+		var orot: float = o["rot"]
+		var rel := wrapf(r - orot, -PI, PI)
+		var off90 := absf(fposmod(rel + PI / 4.0, PI / 2.0) - PI / 4.0)
+		var quarter := off90 < 0.03
+		var near_rot := off90 < deg_to_rad(10.0)
+		if not near_rot:
+			continue
+		var op: Vector2 = o["pos"]
+		var oh: Vector2 = o["half"]
+		if op.distance_to(p) > oh.length() + gh.length() + 0.6:
+			continue
+		var l := _rot2(p - op, -orot)
+		var odd := absf(fposmod(rel + PI / 4.0, PI) - PI / 2.0) < PI / 4.0
+		var g2 := Vector2(gh.y, gh.x) if odd else gh
+		var nl := l
+		var moved := false
+		if absf(l.y) < oh.y + g2.y + 0.3:
+			for cx in [oh.x + g2.x, -(oh.x + g2.x), 0.0, oh.x - g2.x, -(oh.x - g2.x)]:
+				if absf(l.x - cx) < best_x:
+					best_x = absf(l.x - cx)
+					nl.x = cx
+					moved = true
+		if absf(l.x) < oh.x + g2.x + 0.3:
+			for cy in [oh.y + g2.y, -(oh.y + g2.y), 0.0, oh.y - g2.y, -(oh.y - g2.y)]:
+				if absf(l.y - cy) < best_y:
+					best_y = absf(l.y - cy)
+					nl.y = cy
+					moved = true
+		if moved:
+			out = op + _rot2(nl, orot)
+			if not quarter:
+				out_rot = orot + snappedf(rel, PI / 2.0)
+	return [out, out_rot]
 
 
 static func _rot2(v: Vector2, a: float) -> Vector2:
@@ -334,28 +402,35 @@ static func obb_overlap(p1: Vector2, h1: Vector2, r1: float, p2: Vector2, h2: Ve
 	return true
 
 
-func _check(p: Vector2, size: Vector2, r: float, is_found: bool) -> bool:
+func _check(p: Vector2, size: Vector2, r: float, is_found: bool) -> int:
 	var half := size * 0.5
-	# ground: water-loving things need water, everything else dry land
 	var corners := [Vector2(-1, -1), Vector2(1, -1), Vector2(-1, 1), Vector2(1, 1), Vector2.ZERO]
 	for c in corners:
 		var q: Vector2 = p + _rot2(c * half * 0.9, r)
-		var e: float = game.sample.call(q.x, q.y)
 		if q.x < 0.5 or q.y < 0.5 or q.x > game.N - 0.5 or q.y > game.N - 0.5:
-			return false
+			return BLOCKED
+		var e: float = game.sample.call(q.x, q.y)
 		if key == "harvester":
 			if e > game.water - 0.005:
-				return false
+				return BLOCKED
 		elif e < game.water + 0.01 and on_foundation == null:
-			return false
+			return BLOCKED
+	var st := OK
 	for o in game.obstacles:
 		if editing != null and o.get("rec") == editing:
 			continue
 		if o["kind"] == "foundation" and not is_found:
-			continue   # buildings may sit on foundations
-		if obb_overlap(p, half, r, o["pos"], o["half"], o["rot"]):
-			return false
-	return true
+			continue
+		if not obb_overlap(p, half, r, o["pos"], o["half"], o["rot"]):
+			continue
+		# Touching is fine (yellow). Only two solid things sitting inside each
+		# other is a hard "no"; conveyors never block.
+		if o["kind"] == "belt" or is_found != (o["kind"] == "foundation"):
+			st = maxi(st, TOUCHING)
+			continue
+		var deep := _point_in(p, o) or _point_in(o["pos"], {"pos": p, "half": half, "rot": r})
+		st = maxi(st, BLOCKED if deep else TOUCHING)
+	return st
 
 
 # ---------------------------------------------------------------------------
@@ -364,9 +439,21 @@ func _check(p: Vector2, size: Vector2, r: float, is_found: bool) -> bool:
 func touch_down(screen: Vector2) -> void:
 	_drag_moved = 0.0
 	_rotating = false
+	multi = false
+	raw_at_touch = raw
+
+
+## A second finger landed: this gesture is for the camera, so put the ghost back.
+func second_finger() -> void:
+	if not multi:
+		multi = true
+		raw = raw_at_touch
+		_update()
 
 
 func touch_drag(screen: Vector2, rel: Vector2) -> void:
+	if multi:
+		return
 	_drag_moved += rel.length()
 	if _drag_moved < 6.0:
 		return
@@ -376,6 +463,8 @@ func touch_drag(screen: Vector2, rel: Vector2) -> void:
 
 
 func touch_up(screen: Vector2) -> void:
+	if multi:
+		return
 	if _drag_moved < 8.0:
 		var hit: Vector3 = game._screen_to_ground(screen)
 		raw = Vector2(hit.x, hit.z)
@@ -430,7 +519,7 @@ func _build_ui() -> void:
 	bar.add_child(game._round_button(44, _ic_rot.bind(-1.0), rotate_step.bind(-1.0)))
 	bar.add_child(game._round_button(44, _ic_rot.bind(1.0), rotate_step.bind(1.0)))
 	snap_btn = Button.new()
-	snap_btn.text = "Snap: Fine"
+	snap_btn.text = "Snap: Grid"
 	snap_btn.focus_mode = Control.FOCUS_NONE
 	snap_btn.custom_minimum_size = Vector2(86, 44)
 	snap_btn.add_theme_font_override("font", game.font_b)
@@ -481,7 +570,8 @@ func _ic_rot(ci: Control, c: Vector2, r: float, dir: float) -> void:
 
 
 func _ic_check(ci: Control, c: Vector2, r: float) -> void:
-	var col := Color("#3aa58f") if valid else Color("#b8c0c0")
+	var cols := [Color("#3aa58f"), Color("#e0a92e"), Color("#b8c0c0")]
+	var col: Color = cols[state]
 	ci.draw_polyline(PackedVector2Array([c + Vector2(-r * 0.7, 0), c + Vector2(-r * 0.15, r * 0.55), c + Vector2(r * 0.8, -r * 0.55)]), col, r * 0.3, true)
 
 
