@@ -97,10 +97,26 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	_boot_check()
+	_show_loading()
+	if _args.has("loadshot"):
+		_shot(0.25, _args["loadshot"])
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var t0 := Time.get_ticks_msec()
 	_make_map()
+	_set_progress(0.05, "Shaping the island")
+	await get_tree().process_frame
 	_build_scene()
-	_place_content()
+	_set_progress(0.2, "Filling the sea")
+	await get_tree().process_frame
+	await _place_content()
 	_build_ui()
+	_set_progress(0.95, "Warming up")
+	# let every shader compile behind the loading screen
+	for i in range(6):
+		await get_tree().process_frame
+	print("PROFILE boot_ms=%d safe=%s" % [Time.get_ticks_msec() - t0, safe_mode])
 	if _args.has("view"):
 		view = float(_args["view"])
 	if _args.has("yaw"):
@@ -123,8 +139,11 @@ func _ready() -> void:
 	cur_dist = dist
 	cur_pitch = _pitch_for(view)
 	_refresh_chips()
-	_render_icons()
-	_toast("Two fingers: twist to turn, slide up/down to tilt")
+	loaded = true
+	_hide_loading()
+	_toast("Safe mode: lighter graphics" if safe_mode else "Two fingers: twist to turn, slide up/down to tilt")
+	get_tree().create_timer(1.0).timeout.connect(_render_icons)
+	get_tree().create_timer(8.0).timeout.connect(_boot_ok)
 	if _args.has("drawer"):
 		_open_drawer(_args["drawer"])
 	if _args.has("ghost"):
@@ -136,6 +155,105 @@ func _ready() -> void:
 		_gesture_test()
 	if _args.has("shot"):
 		_shot(float(_args.get("after", "2")), _args["shot"])
+
+
+# ======================================================================
+# Boot: loading screen, frame budget, crash-safe mode
+# ======================================================================
+var loaded := false
+var safe_mode := false
+var _loading: Control
+var _load_bar: Control
+var _load_label: Label
+var _load_frac := 0.0
+var _last_yield := 0
+const BOOT_FILE := "user://boot_state.txt"
+
+
+func _boot_check() -> void:
+	# If the last launch never finished starting, assume the phone struggled
+	# and come up with lighter settings this time.
+	if FileAccess.file_exists(BOOT_FILE):
+		var st := FileAccess.get_file_as_string(BOOT_FILE).strip_edges()
+		safe_mode = st == "booting" or st == "safe"
+	if _args.has("safe"):
+		safe_mode = true
+	var f := FileAccess.open(BOOT_FILE, FileAccess.WRITE)
+	if f:
+		f.store_string("booting")
+		f.close()
+
+
+func _boot_ok() -> void:
+	var f := FileAccess.open(BOOT_FILE, FileAccess.WRITE)
+	if f:
+		f.store_string("safe" if safe_mode else "ok")
+		f.close()
+
+
+func _show_loading() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 10
+	add_child(layer)
+	_loading = ColorRect.new()
+	(_loading as ColorRect).color = Color("#bfe3ef")
+	_loading.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	layer.add_child(_loading)
+	var fm = load("res://assets/fonts/Fredoka-SemiBold.woff2")
+	var title := Label.new()
+	title.text = "Tidewater"
+	if fm is Font:
+		title.add_theme_font_override("font", fm)
+	title.add_theme_font_size_override("font_size", 34)
+	title.add_theme_color_override("font_color", Color("#2f6f6a"))
+	title.anchor_left = 0.0
+	title.anchor_right = 1.0
+	title.anchor_top = 0.42
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_loading.add_child(title)
+	_load_label = Label.new()
+	if fm is Font:
+		_load_label.add_theme_font_override("font", fm)
+	_load_label.add_theme_font_size_override("font_size", 12)
+	_load_label.add_theme_color_override("font_color", Color("#4f8f8a"))
+	_load_label.anchor_right = 1.0
+	_load_label.anchor_top = 0.58
+	_load_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_loading.add_child(_load_label)
+	_load_bar = Control.new()
+	_load_bar.anchor_left = 0.25
+	_load_bar.anchor_right = 0.75
+	_load_bar.anchor_top = 0.53
+	_load_bar.anchor_bottom = 0.53
+	_load_bar.offset_bottom = 8
+	_load_bar.draw.connect(func():
+		var w := _load_bar.size.x
+		_load_bar.draw_rect(Rect2(0, 0, w, 8), Color(1, 1, 1, 0.6))
+		_load_bar.draw_rect(Rect2(0, 0, w * _load_frac, 8), Color("#5fb8ad")))
+	_loading.add_child(_load_bar)
+
+
+func _set_progress(f: float, msg: String = "") -> void:
+	_load_frac = f
+	if _load_bar:
+		_load_bar.queue_redraw()
+	if msg != "" and _load_label:
+		_load_label.text = msg + "..."
+
+
+func _hide_loading() -> void:
+	var tw := create_tween()
+	tw.tween_property(_loading, "modulate:a", 0.0, 0.5)
+	tw.tween_callback(func(): _loading.get_parent().queue_free())
+
+
+## Coroutine: give the phone a frame whenever we've worked ~20 ms straight.
+func _budget(progress: float = -1.0) -> void:
+	if progress >= 0.0:
+		_set_progress(progress)
+	if Time.get_ticks_msec() - _last_yield > 20:
+		await get_tree().process_frame
+		_last_yield = Time.get_ticks_msec()
 
 
 # ======================================================================
@@ -172,9 +290,8 @@ func gy(x: float, z: float) -> float:
 # Scene
 # ======================================================================
 func _build_scene() -> void:
-	var vp := get_viewport()
-	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-	vp.scaling_3d_scale = float(_args.get("scale", "0.9"))
+	if safe_mode:
+		get_viewport().msaa_3d = Viewport.MSAA_DISABLED
 	world = Node3D.new()
 	add_child(world)
 	var we := WorldEnvironment.new()
@@ -307,23 +424,32 @@ func _at(x: float, z: float) -> Vector3:
 func _place_content() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 11
+	_last_yield = Time.get_ticks_msec()
+	_set_progress(0.25, "Building the workshops")
 	_keep(P4.hub(world, Vector3(12, pad_y, 5)))
 	_block(Vector2i(12, 5), 3)
+	await _budget(0.3)
 	_keep(P4.smelter(world, Vector3(8, pad_y, 8)))
 	_block(Vector2i(8, 8), 2)
+	await _budget(0.35)
 	_keep(P4.constructor(world, Vector3(8, pad_y, 11)))
 	_block(Vector2i(8, 11), 2)
+	await _budget(0.4)
 	for c in [Vector2i(5, 8), Vector2i(5, 11)]:
 		_keep(P4.miner(world, Vector3(c.x, pad_y, c.y)))
 		_block(c, 1)
+		await _budget()
 	_keep(P4.ore(world, Vector3(6, pad_y, 5), "iron"))
 	_keep(P4.ore(world, Vector3(5, pad_y, 13), "copper"))
 	for p in [Vector2(11, 10), Vector2(7, 6), Vector2(15, 9), Vector2(14.6, 12.6)]:
 		_keep(P4.lamp(world, Vector3(p.x, pad_y, p.y)))
+		await _budget()
 	_keep(P4.laundry(world, Vector3(9, pad_y, 5)))
 	_keep(P4.pier(world, Vector3(13.0, 0.0, 17.3), 5))
+	await _budget(0.5)
 	_keep(P4.boat(world, Vector3(17.6, -0.02, 16.6)))
 	_keep(P4.harvester(world, Vector3(19, -0.02, 14)))
+	_set_progress(0.55, "Planting palms")
 	var palms := 0
 	var bushes := 0
 	var rocks := 0
@@ -337,9 +463,11 @@ func _place_content() -> void:
 			if e > 0.505 and e < 0.6 and r < 0.4 and palms < 16:
 				_keep(P4.palm(world, _at(x, y), palms % 3))
 				palms += 1
+				await _budget(0.55 + palms * 0.01)
 			elif e > 0.6 and r < 0.3 and bushes < 12:
 				_keep(P4.bush(world, _at(x, y), bushes % 3))
 				bushes += 1
+				await _budget()
 			elif e > 0.55 and r < 0.38 and rocks < 6:
 				_keep(P4.rock(world, _at(x, y), rocks % 3))
 				rocks += 1
@@ -353,8 +481,15 @@ func _place_content() -> void:
 	_chain(bk, [Vector2i(10, 11), Vector2i(11, 11), Vector2i(12, 11), Vector2i(12, 10), Vector2i(12, 9)], 3, "iron_plate")
 	_chain(bk, [Vector2i(6, 11), Vector2i(7, 11)], 0, "copper_ore")
 	bk.commit(world)
-	W4.grass(world, sample, N, blocked, 9000)
+	await _budget(0.75)
+	_set_progress(0.8, "Growing grass")
+	await _budget()
+	W4.grass(world, sample, N, blocked, 3500 if safe_mode else 8000)
+	await _budget(0.88)
 	_make_life(rng)
+	if safe_mode:
+		sun.shadow_blur = 0.5
+		sun.directional_shadow_max_distance = 25.0
 
 
 func _dir_of(v: Vector2i) -> int:
@@ -503,6 +638,8 @@ func _random_in(rng: RandomNumberGenerator, lo: float, hi: float) -> Vector2:
 # Update
 # ======================================================================
 func _process(dt: float) -> void:
+	if not loaded:
+		return
 	t += dt
 	var tm: float = TIMES[time_i][1]
 	if tm < 0.0:
@@ -524,8 +661,6 @@ func _process(dt: float) -> void:
 	_update_life(dt)
 	_update_puffs(dt)
 	_update_rain()
-	if not _args.has("shot"):
-		_adapt_quality(dt)
 	for th in thumbs:
 		if is_instance_valid(th):
 			th.rotate_y(dt * 0.7)
@@ -1047,8 +1182,8 @@ func _render_icons() -> void:
 		vp.size = Vector2i(128, 128)
 		vp.own_world_3d = true
 		vp.transparent_bg = true
-		vp.msaa_3d = Viewport.MSAA_4X
-		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		vp.msaa_3d = Viewport.MSAA_2X
+		vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		add_child(vp)
 		var r3 := Node3D.new()
 		vp.add_child(r3)
@@ -1104,10 +1239,10 @@ func _render_icons() -> void:
 			dir = Vector3(1.4, 0.4, 0.3)
 		await get_tree().process_frame
 		_frame(cc, r3, dir, 1.05)
+		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 		await RenderingServer.frame_post_draw
 		await RenderingServer.frame_post_draw
-		icon_tex[cat] = ImageTexture.create_from_image(vp.get_texture().get_image())
-		vp.queue_free()
+		icon_tex[cat] = vp.get_texture()
 	for b in dock_buttons.values():
 		b.get_meta("icon").queue_redraw()
 
@@ -1292,7 +1427,8 @@ func _card(card: Array) -> Control:
 		var vp := SubViewport.new()
 		vp.own_world_3d = true
 		vp.transparent_bg = true
-		vp.msaa_3d = Viewport.MSAA_4X
+		vp.msaa_3d = Viewport.MSAA_2X
+		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 		c.add_child(vp)
 		var r3 := Node3D.new()
 		vp.add_child(r3)
@@ -1315,7 +1451,7 @@ func _card(card: Array) -> Control:
 		cc.fov = 30.0
 		r3.add_child(cc)
 		_frame(cc, model, Vector3(1, 0.75, 1), 1.1)
-		thumbs.append(turn)
+		turn.rotation.y = 0.5
 		v.add_child(c)
 	else:
 		var lock := _label("Coming soon", 10, Color("#8a9aa0"))
@@ -1465,6 +1601,8 @@ func _pan_by(screen_delta: Vector2) -> Vector3:
 
 
 func _unhandled_input(ev: InputEvent) -> void:
+	if not loaded:
+		return
 	if ev is InputEventScreenTouch:
 		if ev.pressed:
 			touches[ev.index] = ev.position
