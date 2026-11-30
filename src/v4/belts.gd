@@ -1080,10 +1080,8 @@ func _build_ui() -> void:
 	snap_btn.text = "Square"
 	snap_btn.focus_mode = Control.FOCUS_NONE
 	snap_btn.custom_minimum_size = Vector2(86, 44)
-	snap_btn.add_theme_font_override("font", game.font_b)
-	snap_btn.add_theme_font_size_override("font_size", 12)
-	for k in ["font_color", "font_pressed_color", "font_hover_color"]:
-		snap_btn.add_theme_color_override(k, Color("#2f6f6a"))
+	game._btn_text(snap_btn)
+	snap_btn.button_down.connect(game._tick)
 	for st in ["normal", "hover", "pressed"]:
 		snap_btn.add_theme_stylebox_override(st, game._soft(Color(1, 1, 1, 0.85), 22))
 	snap_btn.pressed.connect(func():
@@ -1096,7 +1094,7 @@ func _build_ui() -> void:
 	row.add_child(flip_btn)
 	build_btn = game._round_button(52, _ic_build, build)
 	row.add_child(build_btn)
-	hint = game._label("", 11, Color("#2f6f6a"), true)
+	hint = game._t("hint")
 	hint.anchor_right = 1.0
 	hint.anchor_top = 1.0
 	hint.anchor_bottom = 1.0

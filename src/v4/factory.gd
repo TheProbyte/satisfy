@@ -234,6 +234,7 @@ func _tick_machine(e: Dictionary, dt0: float) -> void:
 			var item := drill_item(e)
 			if item == "":
 				m["status"] = "Not on a node - move it onto ore, clay or stone"
+				m["state"] = "off"
 				return
 			var nd = node_under(e)
 			var period := RICH_TIME if nd != null and nd["rich"] else DRILL_TIME
@@ -242,6 +243,7 @@ func _tick_machine(e: Dictionary, dt0: float) -> void:
 			var n := trees_near(e)
 			if n == 0:
 				m["status"] = "No trees nearby"
+				m["state"] = "off"
 				return
 			_produce(e, m, "wood", WOODCUT_TIME / minf(1.0, n / 4.0), dt)
 		_:
@@ -254,6 +256,7 @@ func _tick_machine(e: Dictionary, dt0: float) -> void:
 							if not (ITEMS[it][0].to_lower() in wants):
 								wants.append(ITEMS[it][0].to_lower())
 					m["status"] = "Waiting for " + " or ".join(wants)
+					m["state"] = "waiting"
 					m["prog"] = 0.0
 					return
 				var rb: Dictionary = m["busy"]
@@ -262,6 +265,7 @@ func _tick_machine(e: Dictionary, dt0: float) -> void:
 					m["prog"] += budget
 					m["working"] = true
 					m["status"] = "Making " + ITEMS[(rb["out"] as Dictionary).keys()[0]][0].to_lower()
+					m["state"] = "working"
 					return
 				var n_out := 0
 				for it in rb["out"]:
@@ -269,6 +273,7 @@ func _tick_machine(e: Dictionary, dt0: float) -> void:
 				if m["out"].size() + n_out > OUT_MAX:
 					m["prog"] = rb["time"]
 					m["status"] = "Output full - connect a conveyor to its output"
+					m["state"] = "full"
 					return
 				budget -= need
 				m["working"] = true
@@ -299,15 +304,65 @@ func _start_craft(e: Dictionary, m: Dictionary) -> bool:
 func _produce(e: Dictionary, m: Dictionary, item: String, period: float, dt: float) -> void:
 	if m["out"].size() >= OUT_MAX:
 		m["status"] = "Output full - connect a conveyor to its output"
+		m["state"] = "full"
 		return
 	m["tick"] += dt
 	m["working"] = true
 	m["status"] = "Making " + ITEMS[item][0].to_lower()
+	m["state"] = "working"
 	if m["tick"] >= period:
 		m["tick"] -= period   # keep the remainder, so the rate is exact
 		m["out"].append(item)
 		produced[item] = int(produced.get(item, 0)) + 1
 		m["made"] += 1
+
+
+## What a machine makes per minute at its current speed ({item: rate}).
+func rate_per_min(e: Dictionary) -> Dictionary:
+	var mult := mult_of(e)
+	var out := {}
+	match e["key"]:
+		"miner":
+			var item := drill_item(e)
+			if item != "":
+				var nd = node_under(e)
+				out[item] = 60.0 / (RICH_TIME if nd != null and nd["rich"] else DRILL_TIME) * mult
+		"woodcutter":
+			var n := trees_near(e)
+			if n > 0:
+				out["wood"] = 60.0 / (WOODCUT_TIME / minf(1.0, n / 4.0)) * mult
+		_:
+			var m := state(e)
+			var r = m["busy"]
+			if r == null:
+				var rs := _recipes_for(e)
+				r = rs[0] if not rs.is_empty() else null
+			if r != null:
+				for it in r["out"]:
+					out[it] = 60.0 / float(r["time"]) * int(r["out"][it]) * mult
+	return out
+
+
+## Every recipe a machine knows, for the info sheet: [{r, ok, active, why}].
+func recipes_info(e: Dictionary) -> Array:
+	var m := state(e)
+	var out := []
+	for r in RECIPES.get(e["key"], []):
+		var ok := recipe_ok(r)
+		var chosen: bool = not r.has("set") or r["set"] == m["set"]
+		var why := ""
+		if not ok:
+			why = "after a later shipment"
+		elif not chosen:
+			why = "switch the Press to use this"
+		out.append({"r": r, "ok": ok and chosen, "active": m["busy"] == r, "why": why})
+	return out
+
+
+func state_of(e: Dictionary) -> String:
+	if not is_machine(e):
+		return ""
+	return state(e).get("state", "idle")
 
 
 func status_of(e: Dictionary) -> String:

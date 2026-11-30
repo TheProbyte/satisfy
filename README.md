@@ -8,7 +8,23 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.14 (portrait)
+## Current build: v0.15 (portrait)
+
+**UI, round two.**
+- **Tap bubbles** have a coloured status dot (green working, amber waiting, orange full, grey off)
+  and a power line with a little bolt. Machines get an **Info** button: a sheet with what it makes
+  as icons (in -> out, with times; the recipe it's on is highlighted, locked ones dimmed), how many a
+  minute at its current speed, its power, and what it's holding.
+- **Drawer cards** show each cost as an icon and amount; when you're short it turns red and shows
+  have/need, and the numbers update while the drawer is open. Locked cards have a padlock. The row
+  fades at the edges when there's more to scroll to.
+- **Tap the goal card** to fold it into a small progress pill (it remembers).
+- **Tide gauge** beside the settings button: how high the water is and whether it's rising; tap it for
+  when the next high or low tide comes.
+- A **light tick** of vibration on button taps (the Vibration switch turns it off).
+- One set of text styles and button text across every panel; only one panel is open at a time.
+
+## v0.14
 
 **UI, round one.**
 - **Top left:** the goal card shows only the next shipment (bigger icons, have/need, Ship it!). Under it

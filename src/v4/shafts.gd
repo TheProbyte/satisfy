@@ -468,7 +468,7 @@ func _build_ui() -> void:
 	row.add_child(flip_btn)
 	build_btn = game._round_button(52, _ic_build, build)
 	row.add_child(build_btn)
-	hint = game._label("", 11, Color("#2f6f6a"), true)
+	hint = game._t("hint")
 	hint.anchor_right = 1.0
 	hint.anchor_top = 1.0
 	hint.anchor_bottom = 1.0

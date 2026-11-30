@@ -95,6 +95,8 @@ var dock_buttons := {}
 var drawer: Control
 var drawer_row: HBoxContainer
 var drawer_open := ""
+var drawer_scroll: ScrollContainer
+var drawer_fade: Control
 var drawer_tween: Tween
 var thumbs := []
 var toast: Label
@@ -109,7 +111,7 @@ func _ready() -> void:
 	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
 		if _args.has(f):
 			starter = true
-	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest")
+	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest")
 	if _args.has("newislandtest"):
 		no_save = false
 		save_path = "user://test_island2.json"
@@ -182,6 +184,7 @@ func _ready() -> void:
 	for tool in [placer, belt_tool, shaft_tool]:
 		_pill(tool.hint)
 	_build_bubble()
+	_build_info_sheet()
 	_set_progress(0.95, "Warming up")
 	# let every shader compile behind the loading screen
 	for i in range(6):
@@ -234,6 +237,10 @@ func _ready() -> void:
 	_toast(save_note if save_note != "" else "Two fingers: twist to turn, pinch to zoom")
 	get_tree().create_timer(1.0).timeout.connect(_render_icons)
 	get_tree().create_timer(20.0).timeout.connect(_boot_ok)
+	if _args.has("unlockall"):
+		for g in GOALS:
+			for k in g["unlocks"]:
+				factory.unlocked[k] = true
 	if _args.has("drawer"):
 		_open_drawer(_args["drawer"])
 	if _args.has("menu"):
@@ -248,6 +255,21 @@ func _ready() -> void:
 	if _args.has("stores"):
 		await get_tree().process_frame
 		_toggle_stores()
+	if _args.has("tier"):
+		goal_i = int(_args["tier"])
+		_refresh_goal()
+	if _args.has("fold"):
+		goal_collapsed = true
+		_refresh_goal()
+	if _args.has("bubble"):
+		var be = _first(_args["bubble"])
+		if be != null:
+			target = Vector3(be["pos"].x, pad_y, be["pos"].y + 1.5)
+			cur_target = target
+			await get_tree().process_frame
+			_select("building", be, Vector3(be["pos"].x, be["y"] + 1.1, be["pos"].y))
+			if _args.has("info"):
+				_open_info(be)
 	if _args.has("chopshot"):
 		# select the tree nearest the view centre, as if tapped
 		var best = null
@@ -290,6 +312,8 @@ func _ready() -> void:
 		_update_test()
 	if _args.has("skytest"):
 		_sky_test()
+	if _args.has("uitest"):
+		_ui_test()
 	if _args.has("powertest"):
 		_power_test()
 	if _args.has("powershot"):
@@ -938,6 +962,13 @@ func _process(dt: float) -> void:
 		_refresh_goal()
 	_update_bubble()
 	_update_debris(dt)
+	if info_sheet != null and info_sheet.visible:
+		_info_t -= dt
+		if info_for == null or not placed.has(info_for):
+			_close_overlays()
+		elif _info_t <= 0.0:
+			_info_t = 0.5
+			_fill_info()
 	if _save_t > 0.0:
 		_save_t -= dt
 		if _save_t <= 0.0:
@@ -967,7 +998,11 @@ func _process(dt: float) -> void:
 	if toast_t > 0.0:
 		toast_t -= dt
 		toast.modulate.a = clampf(toast_t / 0.4, 0.0, 1.0)
+	if drawer_open != "" and drawer_fade != null:
+		drawer_fade.queue_redraw()
 	if Engine.get_process_frames() % 15 == 0:
+		if tide_btn:
+			tide_btn.get_meta("icon").queue_redraw()
 		for b in dock_buttons.values():
 			b.get_meta("icon").queue_redraw()
 
@@ -1345,6 +1380,10 @@ func _layout() -> void:
 		toast.offset_top = tb + 12.0
 	if menu_panel:
 		menu_panel.offset_top = tb + 8.0
+	if stores_sheet:
+		stores_sheet.offset_top = tb + 8.0
+	if info_sheet:
+		info_sheet.offset_bottom = -(bar_top + 8)
 
 
 func _apply_corners() -> void:
@@ -1498,6 +1537,8 @@ func _load_settings() -> void:
 	if cf.load(settings_path) == OK:
 		corner_manual = float(cf.get_value("ui", "corner", -1.0))
 		haptics = bool(cf.get_value("ui", "haptics", true))
+		goal_collapsed = bool(cf.get_value("ui", "goal_folded", false))
+		_refresh_goal()
 		if haptics_btn:
 			haptics_btn.set_pressed_no_signal(haptics)
 
@@ -1508,6 +1549,7 @@ func _save_settings() -> void:
 	var cf := ConfigFile.new()
 	cf.set_value("ui", "corner", corner_manual)
 	cf.set_value("ui", "haptics", haptics)
+	cf.set_value("ui", "goal_folded", goal_collapsed)
 	cf.save(settings_path)
 
 
@@ -1525,6 +1567,38 @@ func _draw_corner_mask() -> void:
 			var a: float = c[1] + i * (PI / 2.0) / 12.0
 			pts.append(c[0] + Vector2(cos(a), sin(a)) * r)
 		corner_mask.draw_colored_polygon(pts, Color.BLACK)
+
+
+# --- one text style for every panel -------------------------------------------------
+const TEAL := Color("#2f6f6a")
+const INK_DARK := Color("#2f3d44")
+const INK_BODY := Color("#3d4a52")
+const INK_SOFT := Color("#5a7478")
+const INK_MUTED := Color("#6f8a8c")
+const RED_SOFT := Color("#c0605a")
+const TS := {
+	"title": [15, TEAL, true],       # the big name on a card or sheet
+	"head": [13, TEAL, true],        # section headings, bubble titles
+	"body": [12, INK_BODY, false],
+	"strong": [12, INK_DARK, true],  # numbers and emphasis
+	"small": [10, INK_SOFT, false],  # explanations
+	"caption": [9, INK_MUTED, true], # labels under icons, small headings
+	"card": [11, INK_DARK, true],    # names on drawer cards
+	"hint": [11, TEAL, true],        # pill hints and messages
+}
+
+
+func _t(style: String, text: String = "") -> Label:
+	var d: Array = TS[style]
+	return _label(text, d[0], d[1], d[2])
+
+
+## Text on hand-styled buttons: the same font, size and colours everywhere.
+func _btn_text(b: Button, col: Color = TEAL, size: int = 12) -> void:
+	b.add_theme_font_override("font", font_b)
+	b.add_theme_font_size_override("font_size", size)
+	for k in ["font_color", "font_pressed_color", "font_hover_color", "font_hover_pressed_color", "font_focus_color"]:
+		b.add_theme_color_override(k, col)
 
 
 func _label(text: String, size: int = 12, col: Color = Color("#3d4a52"), bold: bool = false) -> Label:
@@ -1553,6 +1627,7 @@ func _round_button(size: float, draw_icon: Callable, cb: Callable) -> Button:
 	ic.draw.connect(func(): draw_icon.call(ic, ic.size * 0.5, size * 0.3))
 	b.add_child(ic)
 	b.pressed.connect(cb)
+	b.button_down.connect(_tick)
 	b.set_meta("icon", ic)
 	return b
 
@@ -1578,6 +1653,8 @@ func _build_ui() -> void:
 	goal.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.78), ["tl"], 16.0, goal, func(m: float): left_col.position = Vector2(m, m)))
 	left_col.add_child(goal)
 	goal_card = goal
+	goal.mouse_filter = Control.MOUSE_FILTER_STOP
+	goal.gui_input.connect(_goal_input)
 	var groot := VBoxContainer.new()
 	groot.add_theme_constant_override("separation", 6)
 	groot.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1590,16 +1667,14 @@ func _build_ui() -> void:
 	ship_btn = Button.new()
 	ship_btn.text = "Ship it!"
 	ship_btn.focus_mode = Control.FOCUS_NONE
-	ship_btn.add_theme_font_override("font", font_b)
-	ship_btn.add_theme_font_size_override("font_size", 13)
-	for k in ["font_color", "font_pressed_color", "font_hover_color"]:
-		ship_btn.add_theme_color_override(k, Color.WHITE)
+	_btn_text(ship_btn, Color.WHITE, 13)
 	for st in ["normal", "hover"]:
 		ship_btn.add_theme_stylebox_override(st, _soft(Color("#3aa58f"), 12, 3))
 	ship_btn.add_theme_stylebox_override("pressed", _soft(Color("#2f8a77"), 12, 2))
 	ship_btn.custom_minimum_size = Vector2(150, 34)
 	ship_btn.visible = false
 	ship_btn.pressed.connect(_ship)
+	ship_btn.button_down.connect(_tick)
 	groot.add_child(ship_btn)
 	_build_stores()
 	_refresh_goal()
@@ -1614,12 +1689,17 @@ func _build_ui() -> void:
 	pill.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	var psb := _corner_box(Color(1, 1, 1, 0.78), ["tr"], 16.0, pill, func(m: float):
 		pill.offset_right = -m
-		pill.offset_left = -m - 30.0
+		pill.offset_left = -m - 70.0
 		pill.offset_top = m)
 	pill.add_theme_stylebox_override("panel", psb)
 	ui.add_child(pill)
+	var trow := HBoxContainer.new()
+	trow.add_theme_constant_override("separation", 2)
+	pill.add_child(trow)
+	tide_btn = _icon_button(40, _icon_tide, _tide_tap)
+	trow.add_child(tide_btn)
 	menu_btn = _icon_button(40, _icon_settings, _toggle_menu)
-	pill.add_child(menu_btn)
+	trow.add_child(menu_btn)
 	# the little menu under the chips
 	menu_panel = PanelContainer.new()
 	var mps := _soft(Color(1, 1, 1, 0.92), 18)
@@ -1638,18 +1718,16 @@ func _build_ui() -> void:
 	var mv := VBoxContainer.new()
 	mv.add_theme_constant_override("separation", 6)
 	menu_scroll.add_child(mv)
-	mv.add_child(_label("Settings", 14, Color("#2f6f6a"), true))
-	mv.add_child(_label("Tidewater " + str(ProjectSettings.get_setting("application/config/version", "")), 10, Color("#5a7478")))
+	mv.add_child(_t("title", "Settings"))
+	mv.add_child(_t("small", "Tidewater " + str(ProjectSettings.get_setting("application/config/version", ""))))
 	new_btn = Button.new()
 	new_btn.text = "Start a new island"
 	new_btn.focus_mode = Control.FOCUS_NONE
-	new_btn.add_theme_font_override("font", font_b)
-	new_btn.add_theme_font_size_override("font_size", 12)
-	for k in ["font_color", "font_pressed_color", "font_hover_color"]:
-		new_btn.add_theme_color_override(k, Color("#b0564e"))
+	_btn_text(new_btn, Color("#b0564e"))
 	for st in ["normal", "hover", "pressed"]:
 		new_btn.add_theme_stylebox_override(st, _soft(Color("#fbf0ec"), 12, 2))
 	new_btn.custom_minimum_size = Vector2(160, 38)
+	new_btn.button_down.connect(_tick)
 	new_btn.pressed.connect(func():
 		if _confirm_new > 0.0:
 			_new_island()
@@ -1657,13 +1735,13 @@ func _build_ui() -> void:
 			_confirm_new = 3.0
 			new_btn.text = "Tap again to start over")
 	mv.add_child(new_btn)
-	mv.add_child(_label("Your island saves by itself", 10, Color("#5a7478")))
+	mv.add_child(_t("small", "Your island saves by itself"))
 	# updates: the game asks GitHub whether a newer test build is out
 	var usep := HSeparator.new()
 	usep.add_theme_constant_override("separation", 6)
 	mv.add_child(usep)
-	mv.add_child(_label("Updates", 12, Color("#2f6f6a"), true))
-	update_info = _label("", 10, Color("#5a7478"))
+	mv.add_child(_t("head", "Updates"))
+	update_info = _t("small")
 	update_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	update_info.custom_minimum_size = Vector2(190, 0)
 	mv.add_child(update_info)
@@ -1683,8 +1761,8 @@ func _build_ui() -> void:
 	var sep := HSeparator.new()
 	sep.add_theme_constant_override("separation", 6)
 	mv.add_child(sep)
-	mv.add_child(_label("Corner fit", 12, Color("#2f6f6a"), true))
-	corner_info = _label("", 10, Color("#5a7478"))
+	mv.add_child(_t("head", "Corner fit"))
+	corner_info = _t("small")
 	corner_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	corner_info.custom_minimum_size = Vector2(190, 0)
 	mv.add_child(corner_info)
@@ -1710,13 +1788,11 @@ func _build_ui() -> void:
 	var auto_btn := Button.new()
 	auto_btn.text = "Auto"
 	auto_btn.focus_mode = Control.FOCUS_NONE
-	auto_btn.add_theme_font_override("font", font_b)
-	auto_btn.add_theme_font_size_override("font_size", 11)
-	for k in ["font_color", "font_pressed_color", "font_hover_color"]:
-		auto_btn.add_theme_color_override(k, Color("#2f6f6a"))
+	_btn_text(auto_btn)
 	for st in ["normal", "hover", "pressed"]:
 		auto_btn.add_theme_stylebox_override(st, _soft(Color("#e8f4f1"), 10, 2))
 	corner_auto_btn = auto_btn
+	auto_btn.button_down.connect(_tick)
 	auto_btn.pressed.connect(func():
 		corner_manual = -1.0
 		_save_settings()
@@ -1728,10 +1804,7 @@ func _build_ui() -> void:
 	haptics_btn = CheckButton.new()
 	haptics_btn.text = "Vibration"
 	haptics_btn.focus_mode = Control.FOCUS_NONE
-	haptics_btn.add_theme_font_override("font", font_b)
-	haptics_btn.add_theme_font_size_override("font_size", 12)
-	for k in ["font_color", "font_pressed_color", "font_hover_color", "font_hover_pressed_color"]:
-		haptics_btn.add_theme_color_override(k, Color("#2f6f6a"))
+	_btn_text(haptics_btn)
 	haptics_btn.button_pressed = haptics
 	haptics_btn.toggled.connect(func(on: bool):
 		haptics = on
@@ -1787,7 +1860,7 @@ func _build_ui() -> void:
 	sc.add_child(low_ic)
 
 	# toast
-	toast = _label("", 12, Color("#2f6f6a"), true)
+	toast = _t("hint")
 	toast.offset_top = EDGE + 104
 	_pill(toast)
 	toast.modulate.a = 0.0
@@ -1812,9 +1885,15 @@ func _build_ui() -> void:
 	var scroll := ScrollContainer.new()
 	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	drawer.add_child(scroll)
+	drawer_scroll = scroll
 	drawer_row = HBoxContainer.new()
 	drawer_row.add_theme_constant_override("separation", 10)
 	scroll.add_child(drawer_row)
+	# soft fades at the edges when there's more to scroll to
+	drawer_fade = Control.new()
+	drawer_fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	drawer_fade.draw.connect(_draw_drawer_fade)
+	drawer.add_child(drawer_fade)
 
 	# dock (bottom): floating round category buttons
 	var dk: Array = _bar_panel()
@@ -1831,7 +1910,7 @@ func _build_ui() -> void:
 		b2.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		b2.gui_input.connect(_dock_gui.bind(cat))
 		col2.add_child(b2)
-		var l := _label(cat.capitalize(), 9, Color("#4f6b70"), true)
+		var l := _t("caption", cat.capitalize())
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		col2.add_child(l)
 		dock_buttons[cat] = b2
@@ -2123,20 +2202,89 @@ func _sail_boat() -> void:
 	tw.tween_method(func(v: float): a["base"] = home + Vector3(0, 0, v), 14.0, 0.0, 3.5).set_delay(1.0).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 
 
+## Tap the goal card to fold it into a small progress pill (and back).
+var goal_collapsed := false
+var _goal_down := Vector2.ZERO
+
+
+func _goal_input(ev: InputEvent) -> void:
+	if ev is InputEventScreenTouch:
+		if ev.pressed:
+			_goal_down = ev.position
+		elif ev.position.distance_to(_goal_down) < 12.0:
+			goal_collapsed = not goal_collapsed
+			_tick()
+			_save_settings()
+			_refresh_goal()
+		goal_card.accept_event()
+
+
+func _chevron(up: bool) -> Control:
+	var c := Control.new()
+	c.custom_minimum_size = Vector2(12, 10)
+	c.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	c.draw.connect(func():
+		var m := Vector2(6, 5)
+		var d := -1.0 if up else 1.0
+		c.draw_polyline(PackedVector2Array([m + Vector2(-4, -2 * d), m + Vector2(0, 2 * d), m + Vector2(4, -2 * d)]), INK_MUTED, 1.8, true))
+	return c
+
+
+func _goal_progress(g: Dictionary) -> float:
+	var have := 0.0
+	var need := 0.0
+	for it in g["ship"]:
+		need += float(g["ship"][it])
+		have += minf(float(inv.get(it, 0)), float(g["ship"][it]))
+	return have / maxf(need, 1.0)
+
+
 func _refresh_goal() -> void:
 	if goal_box == null:
 		return
 	for c in goal_box.get_children():
 		goal_box.remove_child(c)
 		c.queue_free()
+	if goal_collapsed and goal_i < GOALS.size():
+		var gc: Dictionary = GOALS[goal_i]
+		var top := HBoxContainer.new()
+		top.add_theme_constant_override("separation", 6)
+		top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var nm0 := _t("head", gc["name"])
+		nm0.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		top.add_child(nm0)
+		var pc := _goal_progress(gc)
+		top.add_child(_t("strong", "%d%%" % int(pc * 100.0)))
+		top.add_child(_chevron(false))
+		goal_box.add_child(top)
+		var pbar := Control.new()
+		pbar.custom_minimum_size = Vector2(0, 5)
+		pbar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pbar.draw.connect(func():
+			pbar.draw_rect(Rect2(Vector2.ZERO, pbar.size), Color(0.2, 0.3, 0.35, 0.12))
+			pbar.draw_rect(Rect2(Vector2.ZERO, Vector2(pbar.size.x * pc, pbar.size.y)), Color("#5fb8ad")))
+		goal_box.add_child(pbar)
+		ship_btn.visible = _goal_met(gc)
+		goal_card.custom_minimum_size = Vector2(150, 52)
+		goal_card.reset_size()
+		_refresh_stores()
+		return
+	goal_card.custom_minimum_size = Vector2(196, 0)
 	if goal_i >= GOALS.size():
-		goal_box.add_child(_label("All shipped for now!", 14, Color("#2f6f6a"), true))
-		goal_box.add_child(_label("More arrives with the next update", 10, Color("#5a7478")))
+		goal_box.add_child(_t("title", "All shipped for now!"))
+		goal_box.add_child(_t("small", "More arrives with the next update"))
 		ship_btn.visible = false
 	else:
 		var g: Dictionary = GOALS[goal_i]
-		goal_box.add_child(_label("NEXT SHIPMENT", 9, Color("#6f8a8c"), true))
-		goal_box.add_child(_label(g["name"], 15, Color("#2f6f6a"), true))
+		var cap := HBoxContainer.new()
+		cap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var capl := _t("caption", "NEXT SHIPMENT")
+		capl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cap.add_child(capl)
+		cap.add_child(_chevron(true))
+		goal_box.add_child(cap)
+		goal_box.add_child(_t("title", g["name"]))
 		for it in g["ship"]:
 			var need := int(g["ship"][it])
 			var have := mini(int(inv.get(it, 0)), need)
@@ -2144,10 +2292,12 @@ func _refresh_goal() -> void:
 			hb.add_theme_constant_override("separation", 6)
 			hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			hb.add_child(_item_icon(it, 18))
-			var nm := _label(ITEMS[it][0], 12, Color("#3d4a52"))
+			var nm := _t("body", ITEMS[it][0])
 			nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			hb.add_child(nm)
-			var cnt := _label("%d/%d" % [have, need], 12, Color("#2f6f6a") if have >= need else Color("#3d4a52"), true)
+			var cnt := _t("strong", "%d/%d" % [have, need])
+			if have >= need:
+				cnt.add_theme_color_override("font_color", TEAL)
 			hb.add_child(cnt)
 			goal_box.add_child(hb)
 			var bar := Control.new()
@@ -2161,7 +2311,7 @@ func _refresh_goal() -> void:
 			goal_box.add_child(bar)
 		var met := _goal_met(g)
 		if not met:
-			var h := _label(g["hint"], 10, Color("#5a7478"))
+			var h := _t("small", g["hint"])
 			h.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			h.custom_minimum_size = Vector2(176, 0)
 			goal_box.add_child(h)
@@ -2195,6 +2345,7 @@ func _build_stores() -> void:
 	sbp.content_margin_right = 10
 	stores_btn.add_theme_stylebox_override("pressed", sbp)
 	stores_btn.pressed.connect(_toggle_stores)
+	stores_btn.button_down.connect(_tick)
 	left_col.add_child(stores_btn)
 	stores_row = HBoxContainer.new()
 	stores_row.add_theme_constant_override("separation", 8)
@@ -2217,7 +2368,7 @@ func _build_stores() -> void:
 	var sv := VBoxContainer.new()
 	sv.add_theme_constant_override("separation", 8)
 	stores_sheet.add_child(sv)
-	sv.add_child(_label("Stores", 14, Color("#2f6f6a"), true))
+	sv.add_child(_t("title", "Stores"))
 	stores_grid = GridContainer.new()
 	stores_grid.columns = 4
 	stores_grid.add_theme_constant_override("h_separation", 6)
@@ -2227,11 +2378,11 @@ func _build_stores() -> void:
 
 func _toggle_stores() -> void:
 	_deselect()
-	if menu_panel:
-		menu_panel.visible = false
-	stores_sheet.visible = not stores_sheet.visible
+	var was: bool = stores_sheet.visible
+	_close_overlays("stores")
+	stores_sheet.visible = not was
 	if stores_sheet.visible:
-		stores_sheet.offset_top = left_col.position.y + left_col.size.y + 8.0
+		stores_sheet.offset_top = top_panels_bottom() + 8.0
 		_refresh_stores()
 
 
@@ -2255,15 +2406,18 @@ func _refresh_stores() -> void:
 			var ic := _item_icon(it, 16)
 			store_icons[it] = ic
 			cell.add_child(ic)
-			cell.add_child(_label(str(n), 12, Color("#3d4a52"), true))
+			cell.add_child(_t("strong", str(n)))
 			stores_row.add_child(cell)
 			summary.append("%s %d" % [it, n])
 		elif n > 0:
 			extra += 1
-	var more := _label(("+%d" % extra) if extra > 0 else "", 11, Color("#5a7478"), true)
+	var more := _t("caption", ("+%d more" % extra) if extra > 0 else "")
 	stores_row.add_child(more)
 	stores_btn.custom_minimum_size.x = 24.0 + 54.0 * STORE_QUICK.size() + (28.0 if extra > 0 else 0.0)
 	stores_btn.set_meta("summary", " ".join(summary))
+	if drawer_open != "" and drawer_row != null:
+		for card_b in drawer_row.get_children():
+			_update_card_costs(card_b)
 	if not stores_sheet.visible:
 		return
 	# the grid: a tile per item you have (kept, and just updated, while it's open)
@@ -2285,10 +2439,10 @@ func _refresh_stores() -> void:
 			var ic2 := _item_icon(it, 26)
 			ic2.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 			tv.add_child(ic2)
-			var cl := _label("", 13, Color("#2f3d44"), true)
+			var cl := _t("strong")
 			cl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			tv.add_child(cl)
-			var nl := _label(ITEMS[it][0], 9, Color("#5a7478"))
+			var nl := _t("caption", ITEMS[it][0])
 			nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			nl.clip_text = true
 			tv.add_child(nl)
@@ -2358,6 +2512,8 @@ var menu_btn: Button
 var menu_panel: Control
 var menu_scroll: ScrollContainer
 var haptics := true
+var tide_btn: Button
+var _last_tick := 0
 var haptics_btn: CheckButton
 var updater
 var update_info: Label
@@ -2370,13 +2526,14 @@ func _menu_button(text: String, fg: Color, bg: Color) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
-	b.add_theme_font_override("font", font_b)
-	b.add_theme_font_size_override("font_size", 11)
-	for k in ["font_color", "font_pressed_color", "font_hover_color"]:
-		b.add_theme_color_override(k, fg)
+	_btn_text(b, fg)
+	b.button_down.connect(_tick)
 	for st in ["normal", "hover", "pressed"]:
-		b.add_theme_stylebox_override(st, _soft(bg, 10, 2))
-	b.custom_minimum_size = Vector2(0, 34)
+		var sb := _soft(bg, 12, 2)
+		sb.content_margin_left = 12
+		sb.content_margin_right = 12
+		b.add_theme_stylebox_override(st, sb)
+	b.custom_minimum_size = Vector2(0, 36)
 	return b
 
 
@@ -2395,9 +2552,9 @@ var _confirm_new := 0.0
 
 func _toggle_menu() -> void:
 	_deselect()
-	if stores_sheet:
-		stores_sheet.visible = false
-	menu_panel.visible = not menu_panel.visible
+	var was: bool = menu_panel.visible
+	_close_overlays("menu")
+	menu_panel.visible = not was
 	if menu_panel.visible:
 		# fit between the top panels and the bottom bar (scrolls on short screens)
 		var vs := get_viewport().get_visible_rect().size
@@ -2406,6 +2563,38 @@ func _toggle_menu() -> void:
 		menu_scroll.custom_minimum_size = Vector2(220, minf(want, room))
 	_confirm_new = 0.0
 	new_btn.text = "Start a new island"
+
+
+## The tide gauge: a little glass of sea, and an arrow for rising or falling.
+func _icon_tide(ci: Control, c: Vector2, r: float) -> void:
+	var w := r * 1.1
+	var h := r * 1.6
+	var box := Rect2(c + Vector2(-w * 0.8, -h * 0.5), Vector2(w, h))
+	var lvl := tide01()
+	var top_y := box.end.y - h * (0.15 + 0.75 * lvl)
+	ci.draw_rect(Rect2(Vector2(box.position.x, top_y), Vector2(w, box.end.y - top_y)), Color("#6ac3d8"))
+	var wave := PackedVector2Array()
+	for i in range(9):
+		var x := box.position.x + w * i / 8.0
+		wave.append(Vector2(x, top_y + sin(i * 1.6 + t * 2.0) * 1.2))
+	ci.draw_polyline(wave, Color("#e8f8fc"), 1.4, true)
+	ci.draw_rect(box, INK, false, r * 0.12)
+	var rising := cos(t * TAU / 70.0) > 0.0
+	var ax := c.x + w * 0.55
+	var d := -1.0 if rising else 1.0
+	ci.draw_colored_polygon(PackedVector2Array([Vector2(ax, c.y + d * r * 0.55), Vector2(ax - r * 0.3, c.y), Vector2(ax + r * 0.3, c.y)]), INK)
+	ci.draw_line(Vector2(ax, c.y), Vector2(ax, c.y - d * r * 0.45), INK, r * 0.14, true)
+
+
+func _tide_tap() -> void:
+	var ph := fposmod(t, 70.0)
+	var to_high := fposmod(17.5 - ph, 70.0)
+	var to_low := fposmod(52.5 - ph, 70.0)
+	var rising := cos(t * TAU / 70.0) > 0.0
+	if rising:
+		_toast("Tide rising - high tide in %d s (Tide Mills give the most then)" % int(to_high))
+	else:
+		_toast("Tide falling - low tide in %d s" % int(to_low))
 
 
 ## A soft gear (settings), with a red dot when an update is waiting.
@@ -2443,6 +2632,7 @@ func _on_dock(cat: String) -> void:
 
 func _open_drawer(cat: String) -> void:
 	_deselect()
+	_close_overlays("drawer")
 	drawer_open = cat
 	for k in dock_buttons:
 		dock_buttons[k].set_pressed_no_signal(k == cat)
@@ -2461,6 +2651,21 @@ func _open_drawer(cat: String) -> void:
 	drawer_tween.tween_property(drawer, "offset_top", -drawer_top(), 0.28)
 	drawer_tween.tween_property(drawer, "offset_bottom", -(bar_top + 8), 0.28)
 	drawer_tween.tween_property(drawer, "modulate:a", 1.0, 0.18)
+
+
+func _draw_drawer_fade() -> void:
+	if drawer_scroll == null:
+		return
+	var h := drawer_scroll.get_h_scroll_bar()
+	var w := drawer_fade.size.x
+	var hh := drawer_fade.size.y
+	var col := Color(1, 1, 1, 0.92)
+	if h.value > 2.0:
+		for i in range(10):
+			drawer_fade.draw_rect(Rect2(i * 2.0, 0, 2.0, hh), Color(col, col.a * (1.0 - i / 10.0)))
+	if h.value < h.max_value - h.page - 2.0:
+		for i in range(10):
+			drawer_fade.draw_rect(Rect2(w - (i + 1) * 2.0, 0, 2.0, hh), Color(col, col.a * (1.0 - i / 10.0)))
 
 
 func _close_drawer() -> void:
@@ -2565,6 +2770,7 @@ func _card(card: Array) -> Control:
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
 	b.custom_minimum_size = Vector2(100, 100)
+	b.button_down.connect(_tick)
 	b.add_theme_stylebox_override("normal", _soft(Color("#fbf6ec"), 12, 3))
 	b.add_theme_stylebox_override("hover", _soft(Color("#fffaf0"), 12, 3))
 	b.add_theme_stylebox_override("pressed", _soft(Color("#e6f4f0"), 12, 2))
@@ -2622,12 +2828,12 @@ func _card(card: Array) -> Control:
 		turn.rotation.y = 0.5
 		v.add_child(c)
 	else:
-		var lock := _label("Coming soon", 10, Color("#8a9aa0"))
+		var lock := _t("small", "Coming soon")
 		lock.custom_minimum_size = Vector2(84, 52)
 		lock.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		lock.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		v.add_child(lock)
-	var nm := _label(card[1], 11, Color("#3d4a52"), true)
+	var nm := _t("card", card[1])
 	nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(nm)
 	if key != "" and not factory.is_unlocked(key):
@@ -2636,7 +2842,15 @@ func _card(card: Array) -> Control:
 		for g in GOALS:
 			if key in g["unlocks"]:
 				from = g["name"]
-		var ll := _label("Ships with " + from if from != "" else "Locked", 9, Color("#8a7a6a"))
+		var lk := Control.new()
+		lk.custom_minimum_size = Vector2(0, 14)
+		lk.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lk.draw.connect(func():
+			var c := Vector2(lk.size.x * 0.5, 8)
+			lk.draw_arc(c + Vector2(0, -2), 3.5, PI, TAU, 10, INK_MUTED, 1.6, true)
+			lk.draw_rect(Rect2(c + Vector2(-5, -1), Vector2(10, 7)), INK_MUTED))
+		v.add_child(lk)
+		var ll := _t("caption", "Ships with " + from if from != "" else "Locked")
 		ll.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		v.add_child(ll)
 		b.modulate = Color(1, 1, 1, 0.6)
@@ -2645,15 +2859,27 @@ func _card(card: Array) -> Control:
 	# what it costs: little icons and numbers (red when the stores are short)
 	var cost: Dictionary = factory.belt_cost(2.0) if key == "belt" else (factory.cost_of_shaft(2.0) if key == "shaft" else factory.cost_of(key, 0))
 	if not cost.is_empty():
-		var cr := HBoxContainer.new()
-		cr.alignment = BoxContainer.ALIGNMENT_CENTER
-		cr.add_theme_constant_override("separation", 2)
+		# each cost: an icon and the amount; short ones turn red and show what you have
+		var cr := HFlowContainer.new()
+		cr.alignment = FlowContainer.ALIGNMENT_CENTER
+		cr.add_theme_constant_override("h_separation", 6)
+		cr.add_theme_constant_override("v_separation", 0)
 		cr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var labels := []
 		for it in cost:
-			cr.add_child(_item_icon(it, 10))
-			var short: bool = int(inv.get(it, 0)) < int(cost[it])
-			cr.add_child(_label(str(cost[it]) + ("/2 tiles" if key in ["belt", "shaft"] else ""), 9, Color("#c0605a") if short else Color("#5a7478"), true))
+			var cell := HBoxContainer.new()
+			cell.add_theme_constant_override("separation", 2)
+			cell.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			cell.add_child(_item_icon(it, 12))
+			var cl := _t("caption")
+			cell.add_child(cl)
+			cr.add_child(cell)
+			labels.append([it, int(cost[it]), cl])
+		if key in ["belt", "shaft"]:
+			cr.add_child(_t("caption", "per 2 tiles"))
 		v.add_child(cr)
+		b.set_meta("costs", labels)
+		_update_card_costs(b)
 	if key == "belt":
 		b.pressed.connect(_start_belt)
 	elif key == "shaft":
@@ -2661,6 +2887,18 @@ func _card(card: Array) -> Control:
 	elif key != "":
 		b.pressed.connect(_start_placing.bind(key))
 	return b
+
+
+func _update_card_costs(b: Control) -> void:
+	for c in b.get_meta("costs", []):
+		var have := int(inv.get(c[0], 0))
+		var l: Label = c[2]
+		if have < int(c[1]):
+			l.text = "%d/%d" % [have, c[1]]
+			l.add_theme_color_override("font_color", RED_SOFT)
+		else:
+			l.text = str(c[1])
+			l.add_theme_color_override("font_color", INK_SOFT)
 
 
 func _toast(s: String) -> void:
@@ -3195,9 +3433,12 @@ func belt_item(bl: Dictionary) -> String:
 	return bl.get("carry", "")
 
 
-## 0 at low water, 1 at high water.
+## 0 at low water, 1 at high water (the sea's everyday swing, 0.43 to 0.48).
+const TIDE_TOP := 0.48
+
+
 func tide01() -> float:
-	return clampf((water - IL.LOW_WATER) / (IL.HIGH_WATER - IL.LOW_WATER), 0.0, 1.0)
+	return clampf((water - IL.LOW_WATER) / (TIDE_TOP - IL.LOW_WATER), 0.0, 1.0)
 
 
 func tide_word() -> String:
@@ -3423,6 +3664,10 @@ var axe_btn: Button
 var move_btn: Button
 var remove_btn: Button
 var set_btn: Button
+var info_btn: Button
+var status_dot: Control
+var power_row: HBoxContainer
+var bubble_power: Label
 var _axe_down := false
 var _axe_moved := 0.0
 var _axe_swiped := false
@@ -3444,12 +3689,39 @@ func _build_bubble() -> void:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 4)
 	bubble.add_child(v)
-	bubble_title = _label("", 12, Color("#2f6f6a"), true)
+	bubble_title = _t("head")
 	bubble_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(bubble_title)
-	bubble_sub = _label("", 9, Color("#5a7478"))
+	# status: a coloured dot (working / waiting / full / off) and what it's doing
+	var srow := HBoxContainer.new()
+	srow.alignment = BoxContainer.ALIGNMENT_CENTER
+	srow.add_theme_constant_override("separation", 5)
+	srow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(srow)
+	status_dot = Control.new()
+	status_dot.custom_minimum_size = Vector2(10, 10)
+	status_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	status_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	status_dot.draw.connect(func():
+		status_dot.draw_circle(Vector2(5, 5), 5.0, status_dot.get_meta("col", Color("#b8c0c0")))
+		status_dot.draw_circle(Vector2(3.6, 3.6), 1.6, Color(1, 1, 1, 0.5)))
+	srow.add_child(status_dot)
+	bubble_sub = _t("small")
 	bubble_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	v.add_child(bubble_sub)
+	srow.add_child(bubble_sub)
+	# power: a little bolt and the speed it gives
+	power_row = HBoxContainer.new()
+	power_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	power_row.add_theme_constant_override("separation", 5)
+	power_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(power_row)
+	var bolt := Control.new()
+	bolt.custom_minimum_size = Vector2(12, 14)
+	bolt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bolt.draw.connect(func(): _draw_bolt(bolt, Vector2(6, 7), 6.0))
+	power_row.add_child(bolt)
+	bubble_power = _t("small")
+	power_row.add_child(bubble_power)
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 8)
@@ -3478,18 +3750,20 @@ func _build_bubble() -> void:
 	# the Press Works makes plates or rods: one tap switches
 	set_btn = Button.new()
 	set_btn.focus_mode = Control.FOCUS_NONE
-	set_btn.add_theme_font_override("font", font_b)
-	set_btn.add_theme_font_size_override("font_size", 11)
-	for k in ["font_color", "font_pressed_color", "font_hover_color"]:
-		set_btn.add_theme_color_override(k, Color("#2f6f6a"))
+	_btn_text(set_btn)
 	for st in ["normal", "hover", "pressed"]:
 		set_btn.add_theme_stylebox_override(st, _soft(Color("#e8f4f1"), 12, 2))
 	set_btn.custom_minimum_size = Vector2(0, 40)
+	set_btn.button_down.connect(_tick)
 	set_btn.pressed.connect(func():
 		if sel != null and sel["kind"] == "building":
 			factory.cycle_setting(sel["obj"])
 			_select_text())
 	row.add_child(set_btn)
+	info_btn = _round_button(42, _icon_info, func():
+		if sel != null and sel["kind"] == "building":
+			_open_info(sel["obj"]))
+	row.add_child(info_btn)
 	bubble_tail = Control.new()
 	bubble_tail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bubble_tail.custom_minimum_size = Vector2(18, 10)
@@ -3558,8 +3832,17 @@ func _select(kind: String, obj, at: Vector3) -> void:
 	move_btn.visible = kind == "nature" or kind == "building"
 	remove_btn.visible = kind == "belt" or kind == "shaft" or (kind == "building" and not (obj["key"] in PL.KEEP))
 	set_btn.visible = kind == "building" and obj["key"] == "constructor"
+	info_btn.visible = kind == "building" and (factory.is_machine(obj) or obj["key"] == "tidemill")
+	# machine bubbles keep one width, so their changing status doesn't make them jump
+	var wide: bool = kind == "building" and (factory.is_machine(obj) or obj["key"] in ["tidemill", "hub", "gearbox"])
+	bubble.custom_minimum_size.x = 240.0 if wide else 0.0
+	bubble_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if wide else TextServer.AUTOWRAP_OFF
+	bubble_sub.custom_minimum_size.x = 196.0 if wide else 0.0
+	bubble_power.autowrap_mode = bubble_sub.autowrap_mode
+	bubble_power.custom_minimum_size.x = bubble_sub.custom_minimum_size.x
 	_select_text()
 	bubble.reset_size()
+	bubble.call_deferred("reset_size")
 	bubble.visible = true
 	bubble_tail.visible = true
 	_update_bubble()
@@ -3571,6 +3854,9 @@ func _select_text() -> void:
 		return
 	var kind: String = sel["kind"]
 	var obj = sel["obj"]
+	if kind != "building":
+		power_row.visible = false
+		status_dot.visible = false
 	match kind:
 		"nature":
 			bubble_title.text = "%s  %s" % [NAMES[obj["key"]], _yield_text(_nature_yield(obj))]
@@ -3584,10 +3870,13 @@ func _select_text() -> void:
 				st = factory.mill_text(obj)
 			elif obj["key"] == "gearbox":
 				st = "Branches and turns drive shafts"
-			var pw: String = factory.power_text(obj)
-			if pw != "" and st != "":
-				st += "\n" + pw
 			bubble_sub.text = st if st != "" else ("Move it, or take it down" if remove_btn.visible else "Move it anywhere")
+			var pw: String = factory.power_text(obj)
+			bubble_power.text = pw
+			power_row.visible = pw != ""
+			status_dot.visible = factory.is_machine(obj)
+			status_dot.set_meta("col", STATE_COLS.get(factory.state_of(obj), Color("#b8c0c0")))
+			status_dot.queue_redraw()
 			if set_btn.visible:
 				set_btn.text = "  Iron into: %s  " % ("plates" if factory.state(obj)["set"] == "plates" else "rods")
 		"belt":
@@ -3608,9 +3897,188 @@ func _select_text() -> void:
 			bubble_sub.text = "Being drilled" if drilled else "Put a Pump Drill on it (gives %s)" % ITEMS[FX.NODE_ITEM[obj["type"]]][0].to_lower()
 
 
+# --- one thing open at a time ---------------------------------------------------------
+## Opening a panel (or starting a tool) closes the others: the drawer, the
+## settings sheet, the stores grid and the info sheet.
+func _close_overlays(keep: String = "") -> void:
+	if keep != "drawer" and drawer_open != "":
+		_close_drawer()
+	if keep != "menu" and menu_panel != null:
+		menu_panel.visible = false
+	if keep != "stores" and stores_sheet != null:
+		stores_sheet.visible = false
+	if keep != "info" and info_sheet != null:
+		info_sheet.visible = false
+		info_for = null
+
+
+# --- the info sheet: everything about one machine --------------------------------
+var info_sheet: PanelContainer
+var info_box: VBoxContainer
+var info_for = null
+var _info_t := 0.0
+
+
+func _build_info_sheet() -> void:
+	info_sheet = PanelContainer.new()
+	var ss := _soft(Color(1, 1, 1, 0.95), 20, 8)
+	ss.set_content_margin_all(12)
+	info_sheet.add_theme_stylebox_override("panel", ss)
+	info_sheet.anchor_top = 1.0
+	info_sheet.anchor_bottom = 1.0
+	info_sheet.anchor_right = 1.0
+	info_sheet.offset_left = EDGE
+	info_sheet.offset_right = -EDGE
+	info_sheet.offset_bottom = -(bar_top + 8)
+	info_sheet.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	info_sheet.visible = false
+	ui.add_child(info_sheet)
+	info_box = VBoxContainer.new()
+	info_box.add_theme_constant_override("separation", 6)
+	info_sheet.add_child(info_box)
+
+
+func _open_info(e: Dictionary) -> void:
+	_close_overlays("info")
+	info_for = e
+	_fill_info()
+	info_sheet.visible = true
+
+
+func _info_row() -> HBoxContainer:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return h
+
+
+## Icons for a set of items with how many: [icon 2] [icon 1]
+func _items_row(h: HBoxContainer, items: Dictionary, dim: bool = false) -> void:
+	for it in items:
+		var ic := _item_icon(it, 18)
+		if dim:
+			ic.modulate.a = 0.45
+		h.add_child(ic)
+		var l := _t("strong", "%s %s" % [str(items[it]), ITEMS[it][0].to_lower()])
+		if dim:
+			l.modulate.a = 0.45
+		h.add_child(l)
+
+
+func _fill_info() -> void:
+	var e: Dictionary = info_for
+	for c in info_box.get_children():
+		info_box.remove_child(c)
+		c.queue_free()
+	var head := _info_row()
+	var title := _t("title", NAMES.get(e["key"], e["key"].capitalize()))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var close := _round_button(34, placer._ic_x, func(): _close_overlays())
+	head.add_child(close)
+	info_box.add_child(head)
+	if factory.is_machine(e):
+		var srow := _info_row()
+		var dot := Control.new()
+		dot.custom_minimum_size = Vector2(12, 12)
+		dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var dcol: Color = STATE_COLS.get(factory.state_of(e), Color("#b8c0c0"))
+		dot.draw.connect(func(): dot.draw_circle(Vector2(6, 6), 6.0, dcol))
+		srow.add_child(dot)
+		var st := _t("body", factory.status_of(e))
+		st.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		st.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		srow.add_child(st)
+		info_box.add_child(srow)
+	# what it makes
+	info_box.add_child(_t("caption", "MAKES"))
+	match e["key"]:
+		"miner":
+			var nd = factory.node_under(e)
+			var r1 := _info_row()
+			if nd == null:
+				r1.add_child(_t("body", "Nothing - it isn't on a node"))
+			else:
+				r1.add_child(_t("body", ("Rich " if nd["rich"] else "") + IL.NODE_NAMES[nd["type"]].to_lower() + "  ->"))
+				_items_row(r1, {FX.NODE_ITEM[nd["type"]]: 1})
+				r1.add_child(_t("small", "every %.1f s" % ((FX.RICH_TIME if nd["rich"] else FX.DRILL_TIME) / factory.mult_of(e))))
+			info_box.add_child(r1)
+		"woodcutter":
+			var r2 := _info_row()
+			var n: int = factory.trees_near(e)
+			r2.add_child(_t("body", "%d trees nearby  ->" % n))
+			_items_row(r2, {"wood": 1})
+			if n > 0:
+				r2.add_child(_t("small", "every %.1f s" % (FX.WOODCUT_TIME / minf(1.0, n / 4.0) / factory.mult_of(e))))
+			info_box.add_child(r2)
+		"tidemill":
+			info_box.add_child(_t("body", factory.mill_text(e)))
+			info_box.add_child(_t("small", "More power the higher the tide: full at high water, 40% at low."))
+		_:
+			for ri in factory.recipes_info(e):
+				var rr: Dictionary = ri["r"]
+				var row := _info_row()
+				_items_row(row, rr["in"], not ri["ok"])
+				var arrow := _t("strong", "->")
+				arrow.modulate.a = 1.0 if ri["ok"] else 0.45
+				row.add_child(arrow)
+				_items_row(row, rr["out"], not ri["ok"])
+				row.add_child(_t("small", ri["why"] if ri["why"] != "" else "%.1f s" % (float(rr["time"]) / factory.mult_of(e))))
+				if ri["active"]:
+					var hl := PanelContainer.new()
+					var hs := _soft(Color("#e6f4f0"), 10, 0)
+					hs.set_content_margin_all(4)
+					hl.add_theme_stylebox_override("panel", hs)
+					hl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+					hl.add_child(row)
+					info_box.add_child(hl)
+				else:
+					info_box.add_child(row)
+	# rate and power
+	var rates: Dictionary = factory.rate_per_min(e) if factory.is_machine(e) else {}
+	for it in rates:
+		var rrow := _info_row()
+		rrow.add_child(_item_icon(it, 16))
+		rrow.add_child(_t("strong", "%s: up to %d a minute" % [ITEMS[it][0], int(round(rates[it]))]))
+		info_box.add_child(rrow)
+	var pw: String = factory.power_text(e)
+	if pw != "":
+		var prow := _info_row()
+		var bolt := Control.new()
+		bolt.custom_minimum_size = Vector2(12, 14)
+		bolt.draw.connect(func(): _draw_bolt(bolt, Vector2(6, 7), 6.0))
+		prow.add_child(bolt)
+		prow.add_child(_t("small", pw))
+		info_box.add_child(prow)
+	# what it's holding
+	var held: Dictionary = factory.contents(e) if factory.is_machine(e) else {}
+	if not held.is_empty():
+		info_box.add_child(_t("caption", "HOLDING"))
+		var hrow := _info_row()
+		_items_row(hrow, held)
+		info_box.add_child(hrow)
+
+
+const STATE_COLS := {"working": Color("#3fbf8f"), "waiting": Color("#f0b429"), "full": Color("#e07a4f"), "off": Color("#b8c0c0"), "idle": Color("#b8c0c0")}
+
+
+func _draw_bolt(ci: Control, c: Vector2, r: float) -> void:
+	ci.draw_colored_polygon(PackedVector2Array([c + Vector2(r * 0.2, -r), c + Vector2(-r * 0.6, r * 0.15), c + Vector2(-r * 0.05, r * 0.15),
+		c + Vector2(-r * 0.25, r), c + Vector2(r * 0.6, -r * 0.2), c + Vector2(r * 0.05, -r * 0.2)]), Color("#e0a92e"))
+
+
+func _icon_info(ci: Control, c: Vector2, r: float) -> void:
+	ci.draw_arc(c, r * 0.8, 0.0, TAU, 24, INK, r * 0.14, true)
+	ci.draw_circle(c + Vector2(0, -r * 0.38), r * 0.13, INK)
+	ci.draw_line(c + Vector2(0, -r * 0.1), c + Vector2(0, r * 0.45), INK, r * 0.2, true)
+
+
 func _deselect() -> void:
 	sel = null
 	selected_belt = null
+	if info_sheet != null and info_sheet.visible:
+		info_sheet.visible = false
+		info_for = null
 	if bubble:
 		bubble.visible = false
 		bubble_tail.visible = false
@@ -3640,6 +4108,8 @@ func _update_bubble() -> void:
 	bubble_tail.visible = true
 	if sel["kind"] != "nature" and Engine.get_process_frames() % 10 == 0:
 		_select_text()
+	if Engine.get_process_frames() % 10 == 1:
+		bubble.reset_size()
 	var sp := cam.unproject_position(top)
 	var vs := get_viewport().get_visible_rect().size
 	var bs := bubble.size
@@ -3742,6 +4212,12 @@ func _chop(e: Dictionary) -> void:
 		for it in gain:
 			_swipe_gain[it] = _swipe_gain.get(it, 0) + gain[it]
 	_changed()
+
+
+func _tick() -> void:
+	if haptics and OS.get_name() == "Android" and Time.get_ticks_msec() - _last_tick > 40:
+		_last_tick = Time.get_ticks_msec()
+		Input.vibrate_handheld(8)
 
 
 func _buzz(ms: int = 22) -> void:
@@ -4084,6 +4560,7 @@ func _placing_changed(on: bool) -> void:
 		dock.visible = not on
 	if on:
 		_deselect()
+		_close_overlays()
 
 
 ## Ray from the screen to the ground (refined twice against real terrain height).
@@ -5429,6 +5906,60 @@ func _harbor_test() -> void:
 	get_tree().quit()
 
 
+## Round-two UI: one panel at a time, the folding goal card, live card costs, the tide gauge's range.
+func _ui_test() -> void:
+	for i in range(8):
+		await get_tree().process_frame
+	var res := {}
+	# opening a tool closes the stores grid; the drawer closes the info sheet
+	_toggle_stores()
+	_start_placing("lamp")
+	res["tool_closes_stores"] = not stores_sheet.visible and placer.active
+	placer.cancel()
+	var hub = _first("hub")
+	_select("building", hub, Vector3(hub["pos"].x, hub["y"] + 1.0, hub["pos"].y))
+	_open_info(hub)
+	res["info_opens"] = info_sheet.visible
+	_open_drawer("extract")
+	res["drawer_closes_info"] = not info_sheet.visible
+	_close_drawer()
+	for i in range(20):
+		await get_tree().process_frame
+	# a real tap folds the goal card (once), another unfolds it
+	var gc := goal_card.global_position + goal_card.size * 0.5
+	await _touch_ev(0, gc, true)
+	await _touch_ev(0, gc, false)
+	res["tap_folds_card"] = goal_collapsed
+	for i in range(3):
+		await get_tree().process_frame
+	gc = goal_card.global_position + goal_card.size * 0.5   # the folded pill is smaller
+	await _touch_ev(0, gc, true)
+	await _touch_ev(0, gc, false)
+	res["tap_unfolds_card"] = not goal_collapsed
+	# card costs show what's missing and update while the drawer is open
+	_open_drawer("extract")
+	await get_tree().process_frame
+	var card: Control = drawer_row.get_child(0)
+	var lbl: Label = card.get_meta("costs")[0][2]
+	inv["wood"] = 0
+	_refresh_stores()
+	var short_txt := lbl.text
+	inv["wood"] = 99
+	_refresh_stores()
+	res["card_costs_live"] = short_txt.begins_with("0/") and lbl.text == "6"
+	_close_drawer()
+	# the gauge fills at the sea's real high water
+	water = 0.48
+	res["gauge_full_at_high_water"] = absf(tide01() - 1.0) < 0.001
+	water = 0.43
+	res["gauge_empty_at_low_water"] = tide01() < 0.001
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("UITEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
 ## The sky runs by itself: long days, short nights, weather that always clears up.
 func _sky_test() -> void:
 	for i in range(5):
@@ -5591,6 +6122,9 @@ func _power_test() -> void:
 	await get_tree().process_frame
 	var hi := _kiln_bench(ks + [lone], 40.0)
 	print("POWER high tide made ", hi)
+	var r_on: float = factory.rate_per_min(ks[0]).get("iron_ingot", 0.0)
+	var r_off: float = factory.rate_per_min(lone).get("iron_ingot", 0.0)
+	res["rates_match_output"] = absf(r_on - hi[0] * 1.5) <= 4.0 and absf(r_off - hi[3] * 1.5) <= 4.0 and absf(r_on - 60.0) < 1.0 and absf(r_off - 30.0) < 1.0
 	res["powered_twice_as_fast"] = hi[0] >= hi[3] * 1.8 and hi[1] >= hi[3] * 1.8 and hi[2] >= hi[3] * 1.8
 	# low water: three kilns want more than the mill makes, so they slow together (never below base)
 	tide_pin = IL.LOW_WATER
@@ -5663,7 +6197,7 @@ func _power_test() -> void:
 	res["remove_shaft"] = not shafts.has(last_sh)
 	# the bubble says what power a machine has
 	_select("building", ks[0], Vector3.ZERO)
-	res["bubble_power_line"] = bubble_sub.text.contains("speed")
+	res["bubble_power_line"] = bubble_power.text.contains("speed") and power_row.visible
 	_deselect()
 	var ok := true
 	for k in res:

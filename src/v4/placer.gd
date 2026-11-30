@@ -692,11 +692,8 @@ func _build_ui() -> void:
 	snap_btn.text = "Grid"
 	snap_btn.focus_mode = Control.FOCUS_NONE
 	snap_btn.custom_minimum_size = Vector2(72, 40)
-	snap_btn.add_theme_font_override("font", game.font_b)
-	snap_btn.add_theme_font_size_override("font_size", 12)
-	snap_btn.add_theme_color_override("font_color", Color("#2f6f6a"))
-	snap_btn.add_theme_color_override("font_pressed_color", Color("#2f6f6a"))
-	snap_btn.add_theme_color_override("font_hover_color", Color("#2f6f6a"))
+	game._btn_text(snap_btn)
+	snap_btn.button_down.connect(game._tick)
 	for st in ["normal", "hover", "pressed"]:
 		snap_btn.add_theme_stylebox_override(st, game._soft(Color(1, 1, 1, 0.85), 22))
 	snap_btn.pressed.connect(cycle_snap)
@@ -706,7 +703,7 @@ func _build_ui() -> void:
 	row.add_child(game._round_button(40, _ic_x, func(): cancel()))
 	place_btn = game._round_button(48, _ic_check, confirm)
 	row.add_child(place_btn)
-	hint = game._label("", 11, Color("#2f6f6a"), true)
+	hint = game._t("hint")
 	hint.anchor_left = 0.0
 	hint.anchor_right = 1.0
 	hint.anchor_top = 1.0
