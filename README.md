@@ -8,14 +8,14 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.4 Cozy Lab (portrait)
+## Current build: v0.5 Cozy Lab (portrait)
 
 The APK opens a **Cozy Lab** diorama that sets the new art direction: soft, painterly 3D in the
 spirit of cozy builders. Smooth rounded shapes, warm golden light with soft shadows, lush
 swaying grass and flowers, a sea that runs to the horizon under a real sky, no pixel jitter.
 
-**Camera:** drag to pan (it glides), **two-finger twist to rotate** smoothly all the way around,
-**pinch to zoom** smoothly, and the slim slider on the right **only tilts** (top-down to low).
+**Camera:** one finger drags to pan (it glides). With two fingers: **twist to rotate** all the way
+around, **pinch to zoom**, and **slide up/down together to tilt** (top-down to low).
 
 **Floating controls:** goal card top-left; time (Morning, Noon, Sunset, Night, Cycle) and sky
 (Clear, Rain, Mist, Storm) buttons top-right; five round category buttons at the bottom.
@@ -26,7 +26,11 @@ building pops up with a bounce and a puff of dust.
 
 **Style choices so far:** cozy and hopeful; wood, stone, plaster and shingle cottages and workshops
 with brass/copper machinery and gentle steam; drone buddy; day/night with lamp-lit nights;
-weather; gentle tides; wildlife (crabs, butterflies, gulls, jumping fish, fireflies).
+weather; gentle tides; wildlife (crabs, butterflies, gulls, jumping fish, fireflies). No drone.
+
+**Performance notes:** night lights are faked with additive glows (real lights redraw the whole
+scene once per light on this renderer); the sky only re-renders when it changes; rain animates on
+the GPU; and if the frame rate dips the 3D renders a little smaller while the UI stays sharp.
 
 The v0.1 landscape factory prototype is still in the repo (`main.tscn`) and runs in CI as the simulation self-test.
 

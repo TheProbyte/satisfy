@@ -28,7 +28,12 @@ static func y_of(e: float) -> float:
 
 ## Returns {ground, water, water_mat, ground_mat, sample: Callable(x,z)->e}
 static func build(parent: Node3D, elev: PackedFloat32Array, n: int, heights: Image) -> Dictionary:
-	var tex := ImageTexture.create_from_image(heights)
+	var img16 := Image.create(n, n, false, Image.FORMAT_RG8)
+	for j in range(n):
+		for i in range(n):
+			var v16 := clampi(int(round(elev[j * n + i] * 65535.0)), 0, 65535)
+			img16.set_pixel(i, j, Color((v16 >> 8) / 255.0, (v16 & 255) / 255.0, 0.0))
+	var tex := ImageTexture.create_from_image(img16)
 	var sample := func(x: float, z: float) -> float:
 		var q := Vector2(x, z) - Vector2(0.5, 0.5)
 		var x0 := clampi(int(floor(q.x)), 0, n - 1)

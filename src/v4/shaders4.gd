@@ -16,6 +16,24 @@ float vnoise(vec2 p) {
 }
 float fbm(vec2 p) { return vnoise(p) * 0.55 + vnoise(p * 2.13) * 0.3 + vnoise(p * 4.7) * 0.15; }
 vec3 lin(vec3 c) { return pow(c, vec3(2.2)); }
+// 16-bit heightmap (R = high byte, G = low byte) with exact manual bilinear,
+// so gentle slopes never band into stair steps.
+float h16(sampler2D tex, ivec2 p, int n) {
+	vec4 t = texelFetch(tex, clamp(p, ivec2(0), ivec2(n - 1)), 0);
+	return (floor(t.r * 255.0 + 0.5) * 256.0 + floor(t.g * 255.0 + 0.5)) / 65535.0;
+}
+float hsample(sampler2D tex, vec2 q, float nf) {
+	int n = int(nf);
+	vec2 g = q - 0.5;
+	vec2 i = floor(g);
+	vec2 f = g - i;
+	ivec2 ii = ivec2(i);
+	float a = h16(tex, ii, n);
+	float b = h16(tex, ii + ivec2(1, 0), n);
+	float c = h16(tex, ii + ivec2(0, 1), n);
+	float d = h16(tex, ii + ivec2(1, 1), n);
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
 """
 
 const PROP := """
@@ -100,15 +118,14 @@ void fragment() {
 const GROUND := """
 shader_type spatial;
 render_mode cull_back, diffuse_lambert_wrap;
-uniform sampler2D hmap : filter_linear, repeat_disable;
+uniform sampler2D hmap : filter_nearest, repeat_disable;
 uniform float N = 24.0;
 uniform float water = 0.46;
 """ + COMMON + """
 varying vec3 wpos;
 void vertex() { wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 float elev(vec2 q) {
-	float e = texture(hmap, q / N).r;
-	return e + (vnoise(q * 1.7) - 0.5) * 0.035;
+	return hsample(hmap, q, N) + (vnoise(q * 1.7) - 0.5) * 0.035;
 }
 void fragment() {
 	vec2 q = wpos.xz;
@@ -145,7 +162,7 @@ void fragment() {
 const WATER := """
 shader_type spatial;
 render_mode cull_back, diffuse_lambert_wrap, specular_schlick_ggx;
-uniform sampler2D hmap : filter_linear, repeat_disable;
+uniform sampler2D hmap : filter_nearest, repeat_disable;
 uniform float N = 24.0;
 uniform float water = 0.46;
 """ + COMMON + """
@@ -154,10 +171,9 @@ void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 float elev(vec2 q) {
-	vec2 uv = q / N;
-	vec2 cu = clamp(uv, vec2(0.0), vec2(1.0));
-	float outside = length(uv - cu) * N;
-	return texture(hmap, cu).r + (vnoise(q * 1.7) - 0.5) * 0.035 - outside * 0.02;
+	vec2 cq = clamp(q, vec2(0.0), vec2(N));
+	float outside = length(q - cq);
+	return hsample(hmap, cq, N) + (vnoise(q * 1.7) - 0.5) * 0.035 - outside * 0.02;
 }
 void fragment() {
 	vec2 q = wpos.xz;
@@ -171,11 +187,12 @@ void fragment() {
 	// gentle caustic shimmer in the shallows
 	float ca = fbm(q * 1.6 + vec2(t * 0.12, t * 0.08)) + fbm(q * 1.9 - vec2(t * 0.1, -t * 0.07));
 	c += vec3(0.08, 0.12, 0.1) * smoothstep(0.92, 1.08, ca) * (1.0 - smoothstep(0.02, 0.12, depth));
-	// soft breathing foam along the shore
-	float fw = 0.018 + 0.008 * sin(t * 1.1 + q.x * 0.7 + q.y * 0.5);
-	float foam = 1.0 - smoothstep(fw * 0.4, fw, depth);
-	float lace = smoothstep(0.55, 0.7, fbm(q * 3.0 + t * 0.15)) * (1.0 - smoothstep(fw, fw + 0.04, depth));
-	c = mix(c, vec3(0.98, 1.0, 1.0), clamp(foam * 0.9 + lace * 0.5, 0.0, 1.0));
+	// thin, soft foam line that breathes with the waves, plus lace a little further out
+	float fw = 0.007 + 0.004 * sin(t * 1.1 + q.x * 0.7 + q.y * 0.5);
+	float foam = (1.0 - smoothstep(0.0, fw, depth)) * 0.8;
+	float band = smoothstep(fw * 1.5, fw * 2.5, depth) * (1.0 - smoothstep(fw * 3.0, fw * 4.5, depth));
+	float lace = smoothstep(0.55, 0.72, fbm(q * 3.0 + t * 0.15)) * band;
+	c = mix(c, vec3(0.98, 1.0, 1.0), clamp(foam + lace * 0.55, 0.0, 1.0));
 	// small wave normals for sun glints
 	vec2 g = vec2(sin(q.x * 3.1 + t * 1.3) + sin(q.y * 2.3 - t * 0.9), cos(q.y * 2.9 + t * 1.1) + cos(q.x * 2.1 - t * 0.7));
 	float far = smoothstep(18.0, 60.0, length(wpos - CAMERA_POSITION_WORLD));

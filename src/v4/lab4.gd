@@ -36,7 +36,6 @@ var puffs := []
 var puff_tex: Texture2D
 var chains := []
 var item_meshes := {}
-var drone: Dictionary
 var crabs := []
 var butterflies := []
 var gulls := []
@@ -81,7 +80,6 @@ var ghost_cell := Vector2i(-1, -1)
 var ui: Control
 var font_m: Font
 var font_b: Font
-var slider: VSlider
 var time_btn: Button
 var sky_btn: Button
 var dock_buttons := {}
@@ -105,11 +103,14 @@ func _ready() -> void:
 	_build_ui()
 	if _args.has("view"):
 		view = float(_args["view"])
-		slider.set_value_no_signal(view)
 	if _args.has("yaw"):
 		yaw = deg_to_rad(float(_args["yaw"]))
 	if _args.has("dist"):
 		dist = float(_args["dist"])
+	if _args.has("target"):
+		var tv: PackedStringArray = _args["target"].split(",")
+		target = Vector3(float(tv[0]), pad_y, float(tv[1]))
+		cur_target = target
 	if _args.has("time"):
 		time_i = int(_args["time"])
 		if TIMES[time_i][1] >= 0.0:
@@ -122,6 +123,8 @@ func _ready() -> void:
 	cur_dist = dist
 	cur_pitch = _pitch_for(view)
 	_refresh_chips()
+	_render_icons()
+	_toast("Two fingers: twist to turn, slide up/down to tilt")
 	if _args.has("drawer"):
 		_open_drawer(_args["drawer"])
 	if _args.has("ghost"):
@@ -129,6 +132,8 @@ func _ready() -> void:
 		_move_ghost(Vector2i(13, 10))
 	if _args.has("drawertest"):
 		_drawer_test()
+	if _args.has("gesturetest"):
+		_gesture_test()
 	if _args.has("shot"):
 		_shot(float(_args.get("after", "2")), _args["shot"])
 
@@ -167,6 +172,9 @@ func gy(x: float, z: float) -> float:
 # Scene
 # ======================================================================
 func _build_scene() -> void:
+	var vp := get_viewport()
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	vp.scaling_3d_scale = float(_args.get("scale", "0.9"))
 	world = Node3D.new()
 	add_child(world)
 	var we := WorldEnvironment.new()
@@ -177,6 +185,7 @@ func _build_scene() -> void:
 	sky_mat.sun_angle_max = 12.0
 	sky_mat.sun_curve = 0.12
 	sky.sky_material = sky_mat
+	sky.radiance_size = Sky.RADIANCE_SIZE_32
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_energy = 0.9
@@ -191,7 +200,7 @@ func _build_scene() -> void:
 	env.adjustment_saturation = 1.12
 	env.adjustment_contrast = 1.04
 	env.fog_sky_affect = 0.0
-	env.glow_enabled = true
+	env.glow_enabled = false
 	env.glow_intensity = 0.55
 	env.glow_bloom = 0.04
 	env.glow_hdr_threshold = 1.1
@@ -237,21 +246,46 @@ func _soft_disc(s: int) -> ImageTexture:
 # ======================================================================
 # Content
 # ======================================================================
+func _glow_mat(col: Color, billboard: bool) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	m.albedo_texture = puff_tex
+	m.albedo_color = Color(col.r, col.g, col.b, 0.0)
+	if billboard:
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	return m
+
+
+## Night lights are faked with additive glow (no real lights: on this renderer
+## every light re-draws the whole scene, which hurt the frame rate).
 func _keep(rec: Dictionary) -> Dictionary:
 	anims.append_array(rec["anim"])
 	for L in rec["lights"]:
-		var o := OmniLight3D.new()
-		o.light_color = L["col"]
-		o.omni_range = L["range"]
-		o.omni_attenuation = 1.4
-		o.light_energy = 0.0
-		o.position = L["pos"]
-		o.shadow_enabled = false
-		if L.get("drone", false):
-			rec["node"].add_child(o)
-		else:
-			world.add_child(o)
-		L["node"] = o
+		var col: Color = L["col"]
+		var sz: float = L.get("size", 1.0)
+		var halo := MeshInstance3D.new()
+		var q := QuadMesh.new()
+		q.size = Vector2(0.5, 0.5) * sz
+		halo.mesh = q
+		halo.material_override = _glow_mat(col, true)
+		halo.position = L["pos"]
+		halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		world.add_child(halo)
+		var pool := MeshInstance3D.new()
+		var q2 := QuadMesh.new()
+		q2.size = Vector2(1.6, 1.6) * sz
+		q2.orientation = PlaneMesh.FACE_Y
+		pool.mesh = q2
+		pool.material_override = _glow_mat(col, false)
+		var p: Vector3 = L["pos"]
+		pool.position = Vector3(p.x, gy(p.x, p.z) + 0.02, p.z)
+		pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		world.add_child(pool)
+		L["halo"] = halo
+		L["pool"] = pool
 		lights.append(L)
 	for p in rec["smoke"]:
 		emitters.append([p, true, randf()])
@@ -311,7 +345,6 @@ func _place_content() -> void:
 				rocks += 1
 	_keep(P4.rock(world, _at(16.5, 3.5), 1))
 	_keep(P4.bush(world, _at(15.5, 12.5), 2))
-	drone = _keep(P4.drone(world))
 	# belts: one combined mesh for every conveyor
 	var bk := Kit.new()
 	bk.base_y = pad_y
@@ -334,13 +367,14 @@ func _chain(bk: Kit, cells: Array, exit_dir: int, item: String) -> void:
 	for i in range(cells.size()):
 		var o: int = exit_dir if i == cells.size() - 1 else _dir_of(cells[i + 1] - cells[i])
 		var di: int = o if i == 0 else _dir_of(cells[i] - cells[i - 1])
-		P4.belt_half(bk, cells[i], di, 0, pad_y)
-		P4.belt_half(bk, cells[i], o, 1, pad_y)
 		blocked[cells[i]] = true
-		if i == 0:
-			pts.append(Vector2(cells[0]) + Vector2(0.5, 0.5) - DV[di] * 0.5)
-		pts.append(Vector2(cells[i]) + Vector2(0.5, 0.5))
-	pts.append(Vector2(cells[cells.size() - 1]) + Vector2(0.5, 0.5) + DV[exit_dir] * 0.5)
+		var cc := Vector2(cells[i]) + Vector2(0.5, 0.5)
+		if di == o:
+			P4.belt_straight(bk, cells[i], o, pad_y)
+			pts.append(cc - DV[di] * 0.5)
+			pts.append(cc + DV[o] * 0.5)
+		else:
+			pts.append_array(P4.belt_corner(bk, cells[i], di, o, pad_y))
 	if not item_meshes.has(item):
 		item_meshes[item] = P4.item_mesh(item)
 	var items := []
@@ -352,7 +386,12 @@ func _chain(bk: Kit, cells: Array, exit_dir: int, item: String) -> void:
 		world.add_child(mi)
 		items.append({"s": s, "node": mi})
 		s += 0.55
-	chains.append({"pts": pts, "items": items, "len": float(cells.size())})
+	var total := 0.0
+	for i in range(pts.size() - 1):
+		total += (pts[i + 1] - pts[i]).length()
+	for it in items:
+		it["s"] = it["s"] / float(cells.size()) * total
+	chains.append({"pts": pts, "items": items, "len": total})
 
 
 func _tiny(build: Callable) -> MeshInstance3D:
@@ -422,13 +461,29 @@ func _make_life(rng: RandomNumberGenerator) -> void:
 	var streak := BoxMesh.new()
 	streak.size = Vector3(0.012, 0.32, 0.012)
 	rm.mesh = streak
-	rm.instance_count = 700
+	rm.use_custom_data = true
+	rm.instance_count = 900
+	for i in range(rm.instance_count):
+		rm.set_instance_transform(i, Transform3D(Basis(Vector3.FORWARD, 0.12), Vector3(rng.randf_range(-22, 22), 0, rng.randf_range(-22, 22))))
+		rm.set_instance_custom_data(i, Color(rng.randf(), rng.randf_range(0.8, 1.2), 0, 0))
 	raindrops = MultiMeshInstance3D.new()
 	raindrops.multimesh = rm
-	var rmat := StandardMaterial3D.new()
-	rmat.albedo_color = Color(0.85, 0.92, 1.0, 0.5)
-	rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var rmat := ShaderMaterial.new()
+	var rsh := Shader.new()
+	rsh.code = """
+shader_type spatial;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
+uniform float amount = 0.0;
+void vertex() {
+	float fall = fract(TIME * 1.4 * INSTANCE_CUSTOM.y + INSTANCE_CUSTOM.x);
+	VERTEX.y += 7.0 - fall * 7.5;
+}
+void fragment() {
+	ALBEDO = vec3(0.85, 0.92, 1.0);
+	ALPHA = 0.45 * amount;
+}
+"""
+	rmat.shader = rsh
 	raindrops.material_override = rmat
 	raindrops.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	raindrops.visible = false
@@ -469,6 +524,8 @@ func _process(dt: float) -> void:
 	_update_life(dt)
 	_update_puffs(dt)
 	_update_rain()
+	if not _args.has("shot"):
+		_adapt_quality(dt)
 	for th in thumbs:
 		if is_instance_valid(th):
 			th.rotate_y(dt * 0.7)
@@ -502,7 +559,13 @@ func _update_camera(dt: float) -> void:
 	sun.directional_shadow_max_distance = cur_dist + 18.0
 
 
+var _sky_key := Vector3(-1, -1, -1)
+
+
 func _update_sky() -> void:
+	var key := Vector3(snappedf(tod, 0.002), snappedf(rain, 0.02), snappedf(mist, 0.02))
+	var sky_dirty := key != _sky_key
+	_sky_key = key
 	var day := smoothstep(0.2, 0.3, tod) * (1.0 - smoothstep(0.74, 0.84, tod))
 	night = 1.0 - day
 	var a := clampf((tod - 0.22) / 0.58, 0.0, 1.0) * PI
@@ -515,33 +578,33 @@ func _update_sky() -> void:
 	var noon := clampf(1.0 - absf(tod - 0.5) / 0.27, 0.0, 1.0)
 	var golden := (1.0 - noon) * day
 	sun.light_color = Color("#ffb878").lerp(Color("#fff6e8"), noon).lerp(Color("#8ea4f0"), night)
-	sun.light_energy = lerpf(0.22, 1.25, day) * (1.0 - 0.45 * rain) * (1.0 - 0.25 * mist)
+	sun.light_energy = lerpf(0.42, 1.25, day) * (1.0 - 0.45 * rain) * (1.0 - 0.25 * mist)
 	var top := Color("#5ea6e6").lerp(Color("#7a8ad0"), golden * 0.6).lerp(Color("#0d1734"), night)
 	var hor := Color("#cfe9f6").lerp(Color("#ffb880"), golden * 1.2).lerp(Color("#1e2e5c"), night)
 	var grey := Color("#9aa6b8").lerp(Color("#1c2438"), night)
 	top = top.lerp(grey, rain * 0.75)
 	hor = hor.lerp(grey.lightened(0.15), maxf(rain * 0.7, mist * 0.6))
-	sky_mat.sky_top_color = top
-	sky_mat.sky_horizon_color = hor
-	sky_mat.ground_horizon_color = hor
-	sky_mat.ground_bottom_color = hor.darkened(0.3)
-	env.ambient_light_energy = lerpf(0.28, 0.75, day) * (1.0 - golden * 0.25)
+	if sky_dirty:
+		sky_mat.sky_top_color = top
+		sky_mat.sky_horizon_color = hor
+		sky_mat.ground_horizon_color = hor
+		sky_mat.ground_bottom_color = hor.darkened(0.3)
+	env.ambient_light_energy = lerpf(0.55, 0.75, day) * (1.0 - golden * 0.25)
 	env.fog_light_color = hor
 	env.fog_density = 0.0025 + mist * 0.03 + rain * 0.008
 	env.fog_aerial_perspective = 0.15 + mist * 0.45
 	for L in lights:
-		var o: OmniLight3D = L["node"]
-		var e: float = L["energy"] * night * 1.1
+		var e: float = night
 		if L.get("always", false):
-			e = maxf(e, L["energy"] * (0.35 + 0.08 * sin(t * 11.0)))
-		o.light_energy = e
-	var hub_beacon: Dictionary = {}
-	for L in lights:
+			e = maxf(e, 0.35 + 0.08 * sin(t * 11.0))
 		if L.get("beacon", false):
-			hub_beacon = L
-	if not hub_beacon.is_empty():
-		var o2: OmniLight3D = hub_beacon["node"]
-		o2.light_energy = hub_beacon["energy"] * night * (1.2 + 0.4 * sin(t * 1.5))
+			e *= 0.85 + 0.15 * sin(t * 1.5)
+		var hm: StandardMaterial3D = (L["halo"] as MeshInstance3D).material_override
+		var pm: StandardMaterial3D = (L["pool"] as MeshInstance3D).material_override
+		hm.albedo_color.a = e * 0.85
+		pm.albedo_color.a = e * 0.45
+		(L["halo"] as MeshInstance3D).visible = e > 0.01
+		(L["pool"] as MeshInstance3D).visible = e > 0.01
 
 
 func _animate(dt: float) -> void:
@@ -561,16 +624,12 @@ func _animate(dt: float) -> void:
 			"bob":
 				n.position = a["base"] + Vector3(0, sin(t * a["speed"]) * a["amp"], 0)
 				n.rotation.z = sin(t * a["speed"] * 0.8) * 0.04
-	var dg := Vector2(11.0, 9.0) + Vector2(cos(t * 0.3) * 4.0, sin(t * 0.6) * 2.5)
-	var dn: Node3D = drone["node"]
-	dn.position = Vector3(dg.x, pad_y + 1.3 + sin(t * 2.0) * 0.08, dg.y)
-	dn.rotation = Vector3(sin(t * 0.6) * 0.08, -t * 0.3, cos(t * 0.3) * 0.08)
 	for ch in chains:
 		for it in ch["items"]:
 			it["s"] = fmod(it["s"] + dt * 1.1, ch["len"])
 			var g := _along(ch["pts"], it["s"])
 			var node: MeshInstance3D = it["node"]
-			node.position = Vector3(g.x, pad_y + 0.12, g.y)
+			node.position = Vector3(g.x, pad_y + 0.11, g.y)
 
 
 func _along(pts: Array, s: float) -> Vector2:
@@ -673,20 +732,30 @@ func _update_puffs(dt: float) -> void:
 
 func _update_rain() -> void:
 	raindrops.visible = rain > 0.02
-	if not raindrops.visible:
+	if raindrops.visible:
+		raindrops.position = Vector3(snappedf(cur_target.x, 2.0), pad_y, snappedf(cur_target.z, 2.0))
+		(raindrops.material_override as ShaderMaterial).set_shader_parameter("amount", rain)
+
+
+## If the frame rate dips, render the 3D a little smaller (UI stays sharp).
+var _perf_t := 0.0
+var _perf_low := 0
+
+
+func _adapt_quality(dt: float) -> void:
+	_perf_t += dt
+	if _perf_t < 1.5:
 		return
-	var mm := raindrops.multimesh
-	(raindrops.material_override as StandardMaterial3D).albedo_color.a = 0.45 * rain
-	var c := cur_target
-	var span := clampf(cur_dist * 0.9, 8.0, 30.0)
-	for i in range(mm.instance_count):
-		var h1 := fmod(sin(i * 12.9898) * 43758.5453, 1.0)
-		var h2 := fmod(sin(i * 78.233) * 12543.123, 1.0)
-		var h3 := fmod(sin(i * 37.719) * 9173.71, 1.0)
-		var x := c.x + (absf(h1) - 0.5) * span * 2.0
-		var z := c.z + (absf(h2) - 0.5) * span * 2.0
-		var y := 6.0 - fmod(t * 9.0 + absf(h3) * 6.0, 6.0) + gy(x, z)
-		mm.set_instance_transform(i, Transform3D(Basis(Vector3.FORWARD, 0.12), Vector3(x, y, z)))
+	_perf_t = 0.0
+	var fps := Engine.get_frames_per_second()
+	var vp := get_viewport()
+	if fps < 50.0:
+		_perf_low += 1
+		if _perf_low >= 2 and vp.scaling_3d_scale > 0.62:
+			vp.scaling_3d_scale = maxf(0.6, vp.scaling_3d_scale - 0.1)
+			_perf_low = 0
+	else:
+		_perf_low = 0
 
 
 # ======================================================================
@@ -807,49 +876,6 @@ func _build_ui() -> void:
 		b.set_meta("cap", cap)
 		tr.add_child(col)
 
-	# tilt slider (right edge)
-	var sc := VBoxContainer.new()
-	sc.anchor_left = 1.0
-	sc.anchor_right = 1.0
-	sc.anchor_top = 0.5
-	sc.anchor_bottom = 0.5
-	sc.offset_left = -34
-	sc.offset_right = -8
-	sc.offset_top = -95
-	sc.offset_bottom = 95
-	ui.add_child(sc)
-	var top_ic := Control.new()
-	top_ic.custom_minimum_size = Vector2(26, 16)
-	top_ic.draw.connect(func(): _icon_eye(top_ic, Vector2(13, 8), true))
-	top_ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	sc.add_child(top_ic)
-	slider = VSlider.new()
-	slider.min_value = 0.0
-	slider.max_value = 1.0
-	slider.step = 0.0
-	slider.value = view
-	slider.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	slider.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	slider.focus_mode = Control.FOCUS_NONE
-	var track := StyleBoxFlat.new()
-	track.bg_color = Color(1, 1, 1, 0.45)
-	track.set_corner_radius_all(3)
-	track.content_margin_left = 3
-	track.content_margin_right = 3
-	slider.add_theme_stylebox_override("slider", track)
-	slider.add_theme_stylebox_override("grabber_area", StyleBoxEmpty.new())
-	slider.add_theme_stylebox_override("grabber_area_highlight", StyleBoxEmpty.new())
-	var knob := _knob_texture()
-	slider.add_theme_icon_override("grabber", knob)
-	slider.add_theme_icon_override("grabber_highlight", knob)
-	slider.value_changed.connect(func(v: float): view = v)
-	sc.add_child(slider)
-	var low_ic := Control.new()
-	low_ic.custom_minimum_size = Vector2(26, 16)
-	low_ic.draw.connect(func(): _icon_eye(low_ic, Vector2(13, 8), false))
-	low_ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	sc.add_child(low_ic)
-
 	# toast
 	toast = _label("", 12, Color("#2f6f6a"), true)
 	toast.anchor_left = 0.5
@@ -922,12 +948,11 @@ func _build_ui() -> void:
 	dock.alignment = BoxContainer.ALIGNMENT_CENTER
 	dock.add_theme_constant_override("separation", 12)
 	ui.add_child(dock)
-	var icons := {"extract": _icon_pick, "process": _icon_flame, "logistics": _icon_belt, "power": _icon_gear, "decor": _icon_flower}
 	for cat in ["extract", "process", "logistics", "power", "decor"]:
 		var col2 := VBoxContainer.new()
 		col2.add_theme_constant_override("separation", 1)
 		dock.add_child(col2)
-		var b2 := _round_button(44, icons[cat], _on_dock.bind(cat))
+		var b2 := _round_button(48, _icon_tex.bind(cat), _on_dock.bind(cat))
 		b2.toggle_mode = true
 		b2.gui_input.connect(_dock_gui.bind(cat))
 		col2.add_child(b2)
@@ -955,6 +980,136 @@ func _knob_texture() -> ImageTexture:
 				col = col.lerp(Color(face, 1.0), a)
 			img.set_pixel(x, y, col)
 	return ImageTexture.create_from_image(img)
+
+
+# --- dock icons: little renders of in-game objects -------------------------
+var icon_tex := {}
+
+
+func _preview_env() -> Environment:
+	var e2 := Environment.new()
+	e2.background_mode = Environment.BG_CLEAR_COLOR
+	var sk := Sky.new()
+	var pm := ProceduralSkyMaterial.new()
+	pm.sky_top_color = Color("#7ab4e8")
+	pm.sky_horizon_color = Color("#e8f2f8")
+	pm.ground_horizon_color = Color("#e8f2f8")
+	pm.ground_bottom_color = Color("#b8c8b0")
+	sk.sky_material = pm
+	sk.radiance_size = Sky.RADIANCE_SIZE_32
+	e2.sky = sk
+	e2.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	e2.ambient_light_energy = 1.0
+	e2.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	e2.tonemap_mode = Environment.TONE_MAPPER_ACES
+	return e2
+
+
+## Point a camera so the whole model fits snugly.
+func _frame(cc: Camera3D, model: Node3D, dir: Vector3, fill: float = 1.0) -> void:
+	var box := AABB()
+	var first := true
+	var stack: Array = [model]
+	while not stack.is_empty():
+		var nd: Node = stack.pop_back()
+		stack.append_array(nd.get_children())
+		if nd is MeshInstance3D and (nd as MeshInstance3D).mesh:
+			var mi := nd as MeshInstance3D
+			var bb := mi.global_transform * mi.mesh.get_aabb() if mi.is_inside_tree() else _local_xf(mi, model) * mi.mesh.get_aabb()
+			box = bb if first else box.merge(bb)
+			first = false
+	var centre := box.get_center()
+	var radius := box.size.length() * 0.5
+	var d := radius / sin(deg_to_rad(cc.fov * 0.5)) * 0.92 / fill
+	cc.look_at_from_position(centre + dir.normalized() * d, centre, Vector3.UP)
+
+
+func _local_xf(n: Node3D, root: Node3D) -> Transform3D:
+	var xf := Transform3D()
+	var cur: Node = n
+	while cur != null and cur != root.get_parent():
+		if cur is Node3D:
+			xf = (cur as Node3D).transform * xf
+		cur = cur.get_parent()
+	return xf
+
+
+func _icon_tex(ci: Control, c: Vector2, r: float, cat: String) -> void:
+	var tx: Texture2D = icon_tex.get(cat)
+	if tx:
+		var s := r * 3.0
+		ci.draw_texture_rect(tx, Rect2(c - Vector2(s, s) * 0.5, Vector2(s, s)), false)
+
+
+func _render_icons() -> void:
+	for cat in ["extract", "process", "logistics", "power", "decor"]:
+		var vp := SubViewport.new()
+		vp.size = Vector2i(128, 128)
+		vp.own_world_3d = true
+		vp.transparent_bg = true
+		vp.msaa_3d = Viewport.MSAA_4X
+		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		add_child(vp)
+		var r3 := Node3D.new()
+		vp.add_child(r3)
+		var we := WorldEnvironment.new()
+		we.environment = _preview_env()
+		r3.add_child(we)
+		var l := DirectionalLight3D.new()
+		l.light_energy = 1.3
+		r3.add_child(l)
+		l.look_at_from_position(Vector3(-2, 5, 4), Vector3.ZERO, Vector3.UP)
+		var k := Kit.new()
+		k.base_y = -0.05
+		var focus := Vector3(0, 0.3, 0)
+		var span := 1.3
+		match cat:
+			"extract":
+				k.lump(Vector3(0, 0.08, 0), 0.32, Color("#b8b2bf"), 3, Vector3(1.2, 0.6, 1.0), 0.15, 4.0, true)
+				for i in range(4):
+					k.box(Vector3(-0.12 + i * 0.08, 0.15, 0.05 * (i % 2)), Vector3(0.06, 0.18, 0.06), Color("#c8c4f0"), 8, 0.01, Basis(Vector3.FORWARD, (i - 1.5) * 0.25))
+				k.rod(Vector3(-0.35, 0.05, 0.25), Vector3(0.3, 0.75, -0.1), 0.04, Color("#b27c4e"), 1)
+				k.tube([Vector3(0.05, 0.62, 0.18), Vector3(0.3, 0.75, -0.1), Vector3(0.5, 0.68, -0.32)], [0.035, 0.05, 0.02], Color("#7c8296"), 7, 8)
+			"process":
+				k.lump(Vector3(0, 0.3, 0), 0.38, Color("#dcd2c1"), 3, Vector3(1, 0.85, 1), 0.05, 2.0, true)
+				k.ball(Vector3(0, 0.18, 0.33), 0.15, Color("#ff9a4a"), 8, Vector3(1, 0.8, 0.3), true)
+				k.cyl(Vector3(-0.22, 0.3, -0.18), 0.09, 0.75, Color("#cf7c50"), 7, 0.08, 0.0, 14)
+				k.cyl(Vector3(-0.22, 1.02, -0.18), 0.12, 0.05, Color("#dcab52"), 4, -1.0, 0.01, 14)
+				focus = Vector3(0, 0.45, 0)
+			"logistics":
+				P4.belt_straight(k, Vector2i(0, 0), 0, 0.0)
+				P4.belt_straight(k, Vector2i(-1, 0), 0, 0.0)
+				P4.crate(k, Vector3(0.0, 0.1, 0.5), 0.3)
+				focus = Vector3(0.0, 0.12, 0.5)
+				span = 1.5
+			"power":
+				k.wheel(Vector3(0, 0.45, 0), 0.38, 0.1, 12, Color("#e8b85a"))
+				l.look_at_from_position(Vector3(5, 3, 1), Vector3.ZERO, Vector3.UP)
+				k.cyl(Vector3(-0.1, 0.0, 0), 0.06, 0.45, Color("#5d6274"), 7, -1.0, 0.0, 10)
+				focus = Vector3(0, 0.45, 0)
+			"decor":
+				k.cyl(Vector3(0, 0, 0), 0.2, 0.22, Color("#c96a4e"), 0, 0.24, 0.0, 16)
+				k.lump(Vector3(0, 0.32, 0), 0.22, Color("#4f9a45"), 6, Vector3(1, 0.8, 1), 0.18, 2.0)
+				var petals := [Color("#ff8fb1"), Color("#ffe27a"), Color("#ffffff"), Color("#c9a8ff"), Color("#ff8fb1")]
+				for i in range(5):
+					var a := i * TAU / 5.0
+					k.ball(Vector3(cos(a) * 0.15, 0.45 + (i % 2) * 0.05, sin(a) * 0.15), 0.06, petals[i], 0)
+				focus = Vector3(0, 0.3, 0)
+		k.commit(r3)
+		var cc := Camera3D.new()
+		cc.fov = 30.0
+		r3.add_child(cc)
+		var dir := Vector3(0.9, 0.85, 1.1)
+		if cat == "power":
+			dir = Vector3(1.4, 0.4, 0.3)
+		await get_tree().process_frame
+		_frame(cc, r3, dir, 1.05)
+		await RenderingServer.frame_post_draw
+		await RenderingServer.frame_post_draw
+		icon_tex[cat] = ImageTexture.create_from_image(vp.get_texture().get_image())
+		vp.queue_free()
+	for b in dock_buttons.values():
+		b.get_meta("icon").queue_redraw()
 
 
 # --- vector icons ---------------------------------------------------------
@@ -1142,13 +1297,7 @@ func _card(card: Array) -> Control:
 		var r3 := Node3D.new()
 		vp.add_child(r3)
 		var we := WorldEnvironment.new()
-		var e2 := Environment.new()
-		e2.background_mode = Environment.BG_CLEAR_COLOR
-		e2.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-		e2.ambient_light_color = Color("#c8dcf0")
-		e2.ambient_light_energy = 0.8
-		e2.tonemap_mode = Environment.TONE_MAPPER_ACES
-		we.environment = e2
+		we.environment = _preview_env()
 		r3.add_child(we)
 		var l := DirectionalLight3D.new()
 		l.light_energy = 1.2
@@ -1165,7 +1314,7 @@ func _card(card: Array) -> Control:
 		var cc := Camera3D.new()
 		cc.fov = 30.0
 		r3.add_child(cc)
-		cc.look_at_from_position(Vector3(1, 0.85, 1).normalized() * (2.3 * s + 0.9), Vector3(0, 0.4 * s, 0), Vector3.UP)
+		_frame(cc, model, Vector3(1, 0.75, 1), 1.1)
 		thumbs.append(turn)
 		v.add_child(c)
 	else:
@@ -1351,7 +1500,10 @@ func _unhandled_input(ev: InputEvent) -> void:
 				if v0.length() > 4.0 and v1.length() > 4.0:
 					yaw += v0.angle_to(v1)
 					dist *= v0.length() / v1.length()
-				target += _pan_by((a + b2) * 0.5 - (pa + pb) * 0.5)
+				# both fingers sliding up/down together tilts the camera
+				# (pinch and twist move the midpoint very little, so they don't tilt)
+				var mid_d := (a + b2) * 0.5 - (pa + pb) * 0.5
+				view = clampf(view + mid_d.y * 0.006, 0.0, 1.0)
 			two_prev = [a, b2]
 		elif placing != "":
 			_move_ghost(_screen_to_cell(ev.position))
@@ -1389,4 +1541,69 @@ func _drawer_test() -> void:
 				await get_tree().process_frame
 	var frames := Engine.get_process_frames() - start
 	print("DRAWERTEST frames=%d thumbs_alive=%d %s" % [frames, thumbs.size(), "PASS" if frames >= 230 else "FAIL"])
+	get_tree().quit()
+
+
+func _touch_ev(i: int, p: Vector2, down: bool) -> void:
+	var e := InputEventScreenTouch.new()
+	e.index = i
+	e.position = get_viewport().get_final_transform() * p
+	e.pressed = down
+	Input.parse_input_event(e)
+	await get_tree().process_frame
+
+
+func _drag_ev(pairs: Array) -> void:
+	# pairs: [[index, from, to], ...] moved together over several frames
+	var xf := get_viewport().get_final_transform()
+	for step in range(1, 9):
+		for pr in pairs:
+			var a: Vector2 = pr[1]
+			var b: Vector2 = pr[2]
+			var e := InputEventScreenDrag.new()
+			e.index = pr[0]
+			e.position = xf * a.lerp(b, step / 8.0)
+			e.relative = xf.basis_xform((b - a) / 8.0)
+			Input.parse_input_event(e)
+		await get_tree().process_frame
+
+
+func _gesture_test() -> void:
+	await get_tree().process_frame
+	var res := {}
+	var c := Vector2(180, 330)
+	# two fingers slide down together -> tilt
+	var v0 := view
+	await _touch_ev(0, c + Vector2(-40, 0), true)
+	await _touch_ev(1, c + Vector2(40, 0), true)
+	await _drag_ev([[0, c + Vector2(-40, 0), c + Vector2(-40, 60)], [1, c + Vector2(40, 0), c + Vector2(40, 60)]])
+	await _touch_ev(1, c + Vector2(40, 60), false)
+	await _touch_ev(0, c + Vector2(-40, 60), false)
+	res["tilt"] = absf(view - v0) > 0.1
+	# twist
+	var y0 := yaw
+	await _touch_ev(0, c + Vector2(-50, 0), true)
+	await _touch_ev(1, c + Vector2(50, 0), true)
+	await _drag_ev([[0, c + Vector2(-50, 0), c + Vector2(-35, 35)], [1, c + Vector2(50, 0), c + Vector2(35, -35)]])
+	await _touch_ev(1, c, false)
+	await _touch_ev(0, c, false)
+	res["twist"] = absf(yaw - y0) > 0.3
+	# pinch out -> zoom in
+	var d0 := dist
+	await _touch_ev(0, c + Vector2(-30, 0), true)
+	await _touch_ev(1, c + Vector2(30, 0), true)
+	await _drag_ev([[0, c + Vector2(-30, 0), c + Vector2(-90, 0)], [1, c + Vector2(30, 0), c + Vector2(90, 0)]])
+	await _touch_ev(1, c, false)
+	await _touch_ev(0, c, false)
+	res["pinch"] = dist < d0 * 0.7
+	# one finger pan
+	var t0 := target
+	await _touch_ev(0, c, true)
+	await _drag_ev([[0, c, c + Vector2(80, 40)]])
+	await _touch_ev(0, c + Vector2(80, 40), false)
+	res["pan"] = target.distance_to(t0) > 0.5
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("GESTURETEST ", res, " ", "PASS" if ok else "FAIL")
 	get_tree().quit()
