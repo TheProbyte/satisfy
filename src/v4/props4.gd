@@ -622,6 +622,41 @@ static func foundation(parent: Node3D, at: Vector3, s: int) -> Dictionary:
 	return _rec(n)
 
 
+## Conveyor hoods: one mesh with a framed mouth for every port of a machine.
+## The hood reaches out over the belt end so items slide in / out of sight.
+## ports: [{p (local Vector2), d (outward), k ("in"/"out")}], centre = footprint centre.
+static func port_hoods(parent: Node3D, ports: Array, centre: Vector2) -> Array:
+	var k := _kit(-0.1)
+	var locals := []
+	var body := Color("#6f9a96")
+	var trim := BRASS
+	for pd in ports:
+		var pp: Vector2 = centre + pd["p"]
+		var d: Vector2 = pd["d"]
+		var b := Basis(Vector3.UP, -atan2(d.y, d.x))
+		var o := Vector3(pp.x, 0, pp.y)
+		locals.append(o)
+		var X := b * Vector3(1, 0, 0)
+		# side walls and roof reaching 0.32 out over the belt
+		for sz in [-0.37, 0.37]:
+			k.box(o + X * 0.1 + b * Vector3(0, 0, sz), Vector3(0.46, 0.36, 0.06), body, PLANKS, 0.015, b)
+		k.box(o + X * 0.1 + Vector3(0, 0.36, 0), Vector3(0.5, 0.06, 0.82), body.lightened(0.1), PLAIN, 0.02, b)
+		k.box(o + X * 0.33 + Vector3(0, 0.34, 0), Vector3(0.05, 0.09, 0.86), trim, BRASSY, 0.012, b)
+		# dark mouth at the back
+		k.box(o - X * 0.12, Vector3(0.04, 0.36, 0.7), Color("#20242c"), PLAIN, 0.0, b)
+		# arrow on the roof: green points out, blue points in
+		var col := Color("#53d39b") if pd["k"] == "out" else Color("#6aa8ff")
+		var sgn := 1.0 if pd["k"] == "out" else -1.0
+		for side in [-1.0, 1.0]:
+			var ab := b * Basis(Vector3.UP, 0.6 * side * sgn)
+			k.box(o + X * (0.1 - 0.02 * sgn) + b * Vector3(0, 0.42, 0.07 * side), Vector3(0.2, 0.025, 0.05), col, PLAIN, 0.01, ab)
+		# coloured lip so the direction reads from any angle
+		k.box(o + X * 0.33 + Vector3(0, 0.0, 0), Vector3(0.06, 0.04, 0.8), col, PLAIN, 0.01, b)
+	if ports.size() > 0:
+		k.commit(parent)
+	return locals
+
+
 # --- conveyors ---------------------------------------------------------------
 const BELT := Color("#4a5660")
 const RAIL := Color("#9a6c46")

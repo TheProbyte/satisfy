@@ -10,6 +10,8 @@ const STEP := 0.14          # sample spacing along a belt (tiles)
 const SNAP_PORT := 0.55     # how close an end must be to latch onto a port
 const MIN_LEN := 0.5
 const MAX_TURN := 2.9       # radians per tile of travel (tighter = red)
+const CORNER_R := 0.45      # right-angle corner radius (tiles)
+const MIN_R := 0.36         # smallest corner we'll make before falling back to a curve
 const BELT := Color("#4a5660")
 const RAIL := Color("#9a6c46")
 
@@ -21,7 +23,9 @@ const RAIL := Color("#9a6c46")
 ## evenly. Heights blend between ya and yb but never dip into the ground.
 static func sample(game, a: Vector2, da: Vector2, ya: float, b: Vector2, db: Vector2, yb: float, step: float = STEP) -> Array:
 	var L := a.distance_to(b)
-	var k := L * 0.4
+	# longer handles when the ends disagree, so the fallback curve swings wide instead of kinking
+	var disagree := 1.0 - da.normalized().dot(db.normalized())
+	var k := clampf(L * (0.4 + 0.25 * disagree), 0.6, 3.0)
 	var p1 := a + da.normalized() * k
 	var p2 := b - db.normalized() * k
 	var dense := []
@@ -42,7 +46,8 @@ static func sample(game, a: Vector2, da: Vector2, ya: float, b: Vector2, db: Vec
 			var f := (next - acc) / seg
 			out.append((dense[i - 1] as Vector2).lerp(dense[i], f))
 		acc += seg
-	if (out[out.size() - 1] as Vector2).distance_to(b) > 0.02:
+	# never leave a sliver of a last segment (it reads as a sharp kink)
+	if (out[out.size() - 1] as Vector2).distance_to(b) > step * 0.5 or out.size() < 2:
 		out.append(b)
 	else:
 		out[out.size() - 1] = b
@@ -54,6 +59,208 @@ static func sample(game, a: Vector2, da: Vector2, ya: float, b: Vector2, db: Vec
 		yy = maxf(yy, game.gy(q.x, q.y))
 		pts.append(Vector3(q.x, yy, q.y))
 	return pts
+
+
+## The one router used by drawing, starting belts and re-routing.
+## square: leave straight along the start direction, turn 90 degrees with rounded
+## corners (L / Z / U shapes), arrive straight. Falls back to a smooth curve when
+## right angles can't fit (e.g. ports 15 degrees apart), so it always returns a path.
+## Returns {pts, db, mode} where db is the travel direction on arrival.
+static func route(game, a: Vector2, da: Vector2, ya: float, b: Vector2, db: Vector2, yb: float, square: bool, b_is_port: bool) -> Dictionary:
+	if square:
+		var wp = _square_waypoints(a, da.normalized(), b, db.normalized(), b_is_port)
+		if wp != null:
+			var poly = _fillet(wp)
+			if poly != null:
+				var last: Vector2 = wp[wp.size() - 1] - wp[wp.size() - 2]
+				return {"pts": _heights(game, _resample(poly, STEP), ya, yb), "db": last.normalized(), "mode": "square"}
+	var arrive := db
+	if not b_is_port:
+		var d := b - a
+		arrive = (d.normalized() * 2.0 - da.normalized()).normalized() if d.length() > 0.01 else da
+	if square:
+		# ports not at right angles (e.g. a 15 degree turn): shortest smooth path
+		# made of fixed-radius turns and straights, so it can never kink
+		var dp = dubins(a, da.normalized(), b, arrive.normalized(), 0.5)
+		if dp != null:
+			return {"pts": _heights(game, _resample(dp, STEP), ya, yb), "db": arrive.normalized(), "mode": "dubins"}
+	return {"pts": sample(game, a, da, ya, b, arrive, yb), "db": arrive.normalized(), "mode": "curve"}
+
+
+## Dubins path: the shortest route from (a, heading da) to (b, heading db)
+## using turns of radius r and straight lines. Returns a dense polyline or null.
+static func dubins(a: Vector2, da: Vector2, b: Vector2, db: Vector2, r: float) -> Variant:
+	var dv := b - a
+	var D := dv.length() / r
+	if D < 1e-6:
+		return null
+	var phi := atan2(dv.y, dv.x)
+	var al := fposmod(atan2(da.y, da.x) - phi, TAU)
+	var be := fposmod(atan2(db.y, db.x) - phi, TAU)
+	var sa := sin(al)
+	var sb := sin(be)
+	var ca := cos(al)
+	var cb := cos(be)
+	var cab := cos(al - be)
+	var best = null
+	var best_len := 1e9
+	var cands := []
+	# LSL
+	var p2 := 2.0 + D * D - 2.0 * cab + 2.0 * D * (sa - sb)
+	if p2 >= 0.0:
+		var t1 := atan2(cb - ca, D + sa - sb)
+		cands.append(["LSL", fposmod(-al + t1, TAU), sqrt(p2), fposmod(be - t1, TAU)])
+	# RSR
+	p2 = 2.0 + D * D - 2.0 * cab + 2.0 * D * (sb - sa)
+	if p2 >= 0.0:
+		var t2 := atan2(ca - cb, D - sa + sb)
+		cands.append(["RSR", fposmod(al - t2, TAU), sqrt(p2), fposmod(-be + t2, TAU)])
+	# LSR
+	p2 = -2.0 + D * D + 2.0 * cab + 2.0 * D * (sa + sb)
+	if p2 >= 0.0:
+		var pp := sqrt(p2)
+		var t3 := atan2(-ca - cb, D + sa + sb) - atan2(-2.0, pp)
+		cands.append(["LSR", fposmod(-al + t3, TAU), pp, fposmod(-be + t3, TAU)])
+	# RSL
+	p2 = -2.0 + D * D + 2.0 * cab - 2.0 * D * (sa + sb)
+	if p2 >= 0.0:
+		var pp2 := sqrt(p2)
+		var t4 := atan2(ca + cb, D - sa - sb) - atan2(2.0, pp2)
+		cands.append(["RSL", fposmod(al - t4, TAU), pp2, fposmod(be - t4, TAU)])
+	# RLR
+	var tr := (6.0 - D * D + 2.0 * cab + 2.0 * D * (sa - sb)) / 8.0
+	if absf(tr) <= 1.0:
+		var pr := fposmod(TAU - acos(tr), TAU)
+		var tt := fposmod(al - atan2(ca - cb, D - sa + sb) + pr * 0.5, TAU)
+		cands.append(["RLR", tt, pr, fposmod(al - be - tt + pr, TAU)])
+	# LRL
+	var tl := (6.0 - D * D + 2.0 * cab + 2.0 * D * (sb - sa)) / 8.0
+	if absf(tl) <= 1.0:
+		var pl := fposmod(TAU - acos(tl), TAU)
+		var tt2 := fposmod(-al - atan2(ca - cb, D + sa - sb) + pl * 0.5, TAU)
+		cands.append(["LRL", tt2, pl, fposmod(be - al - tt2 + pl, TAU)])
+	for c in cands:
+		var L: float = c[1] + c[2] + c[3]
+		if L < best_len:
+			best_len = L
+			best = c
+	if best == null:
+		return null
+	# walk the three pieces
+	var pts := [a]
+	var pos := a
+	var th := atan2(da.y, da.x)
+	var kinds: String = best[0]
+	var step := 0.04
+	for i in range(3):
+		var kind := kinds[i]
+		var seg: float = best[i + 1] * r
+		var n := maxi(1, int(ceil(seg / step)))
+		var ds := seg / n
+		for j in range(n):
+			if kind == "S":
+				pos += Vector2(cos(th), sin(th)) * ds
+			else:
+				var turn := ds / r * (1.0 if kind == "L" else -1.0)
+				var mid := th + turn * 0.5
+				pos += Vector2(cos(mid), sin(mid)) * ds * (sin(turn * 0.5) / (turn * 0.5) if absf(turn) > 1e-6 else 1.0)
+				th += turn
+			pts.append(pos)
+	if (pts[pts.size() - 1] as Vector2).distance_to(b) > 0.05:
+		return null
+	pts[pts.size() - 1] = b
+	return pts
+
+
+static func _square_waypoints(a: Vector2, X: Vector2, b: Vector2, db: Vector2, b_is_port: bool) -> Variant:
+	var Y := Vector2(-X.y, X.x)
+	var rel := b - a
+	var bx := rel.dot(X)
+	var by := rel.dot(Y)
+	var w := func(lx: float, ly: float) -> Vector2: return a + X * lx + Y * ly
+	var tol := 0.03
+	if not b_is_port:
+		if absf(by) < tol and bx > 0.0:
+			return [a, b]
+		if bx > MIN_R:
+			return [a, w.call(bx, 0.0), b]
+		return [a, w.call(0.6, 0.0), w.call(0.6, by), b] if absf(by) > MIN_R * 2.0 else null
+	var dbx := db.dot(X)
+	var dby := db.dot(Y)
+	if dbx > 0.99:                       # arrive the same way we left
+		if absf(by) < tol and bx > 0.0:
+			return [a, b]
+		if bx > MIN_R * 2.0 and absf(by) > MIN_R * 2.0:
+			return [a, w.call(bx * 0.5, 0.0), w.call(bx * 0.5, by), b]
+		return null
+	if dbx < -0.99:                      # come back the other way (U)
+		var xm := maxf(bx, 0.0) + 0.7
+		if absf(by) > MIN_R * 2.0:
+			return [a, w.call(xm, 0.0), w.call(xm, by), b]
+		return null
+	if absf(dby) > 0.99:                 # one 90 degree turn (L)
+		if bx > MIN_R and absf(by) > MIN_R and signf(by) == signf(dby):
+			return [a, w.call(bx, 0.0), b]
+		return null
+	return null                          # ports not at right angles: use a curve
+
+
+## Round the corners of a right-angle polyline. Null if a corner gets too tight.
+static func _fillet(wp: Array) -> Variant:
+	if wp.size() == 2:
+		return wp
+	var out := [wp[0]]
+	var n := wp.size()
+	for i in range(1, n - 1):
+		var p: Vector2 = wp[i]
+		var lin: float = (p - wp[i - 1]).length()
+		var lout: float = (wp[i + 1] - p).length()
+		var r := CORNER_R
+		r = minf(r, lin if i == 1 else lin * 0.5)
+		r = minf(r, lout if i == n - 2 else lout * 0.5)
+		if r < MIN_R:
+			return null
+		var u: Vector2 = (p - wp[i - 1]).normalized()
+		var v: Vector2 = (wp[i + 1] - p).normalized()
+		var c := p - u * r + v * r
+		var s0 := (p - u * r) - c
+		var s1 := (p + v * r) - c
+		var a0 := atan2(s0.y, s0.x)
+		var da := wrapf(atan2(s1.y, s1.x) - a0, -PI, PI)
+		for k in range(9):
+			var ang := a0 + da * k / 8.0
+			out.append(c + Vector2(cos(ang), sin(ang)) * r)
+	out.append(wp[n - 1])
+	return out
+
+
+static func _resample(poly: Array, step: float) -> Array:
+	var out := [poly[0]]
+	var acc := 0.0
+	var next := step
+	for i in range(1, poly.size()):
+		var a: Vector2 = poly[i - 1]
+		var b: Vector2 = poly[i]
+		var seg := a.distance_to(b)
+		while seg > 0.0 and acc + seg >= next:
+			out.append(a.lerp(b, (next - acc) / seg))
+			next += step
+		acc += seg
+	var last: Vector2 = poly[poly.size() - 1]
+	if (out[out.size() - 1] as Vector2).distance_to(last) > step * 0.5 or out.size() < 2:
+		out.append(last)
+	else:
+		out[out.size() - 1] = last
+	return out
+
+
+static func _heights(game, pts2: Array, ya: float, yb: float) -> Array:
+	var out := []
+	for i in range(pts2.size()):
+		var t := float(i) / maxf(1.0, pts2.size() - 1.0)
+		var q: Vector2 = pts2[i]
+		out.append(Vector3(q.x, maxf(lerpf(ya, yb, t), game.gy(q.x, q.y)), q.y))
+	return out
 
 
 static func length_of(pts: Array) -> float:
@@ -189,7 +396,9 @@ var b_link = null
 var state := 0                # 0 ok, 1 touching, 2 blocked
 var why := ""
 var snap_grid := true
+var square := true            # right-angle routing (Satisfactory-style); off = smooth curve
 var pts := []
+var route_mode := "square"
 var multi := false
 var _drag_moved := 0.0
 var _raw_at_touch := Vector2.ZERO
@@ -331,12 +540,26 @@ func _update() -> void:
 		next_btn.get_meta("icon").queue_redraw()
 		return
 	# end
-	if a_link == null and not chain_continue:
-		# a free start heads toward wherever the end is
-		var to_end := b_raw - a
-		if to_end.length() > 0.05:
-			a_dir = to_end.normalized()
 	var ep = _snap_port(b_raw, "in")
+	if a_link == null and not chain_continue:
+		# a free start picks its heading: square mode lines up with the end
+		# port (or the world grid); curve mode just points at the end
+		var target_p: Vector2 = ep["pos"] if ep != null else b_raw
+		var to_end := target_p - a
+		if to_end.length() > 0.05:
+			if square:
+				var axes := [Vector2(1, 0), Vector2(0, 1), Vector2(-1, 0), Vector2(0, -1)]
+				if ep != null:
+					var dd: Vector2 = -(ep["dir"] as Vector2)
+					axes = [dd, Vector2(-dd.y, dd.x), -dd, Vector2(dd.y, -dd.x)]
+				var best := -2.0
+				for ax in axes:
+					var sc: float = (ax as Vector2).dot(to_end.normalized())
+					if sc > best:
+						best = sc
+						a_dir = ax
+			else:
+				a_dir = to_end.normalized()
 	if ep != null:
 		b = ep["pos"]
 		b_dir = -(ep["dir"] as Vector2)
@@ -346,12 +569,12 @@ func _update() -> void:
 		b = (b_raw / 0.25).round() * 0.25 if snap_grid else b_raw
 		b_y = game.gy(b.x, b.y)
 		b_link = null
-		var d := b - a
-		# a free end keeps going the way the curve naturally arrives
-		b_dir = (d.normalized() * 2.0 - a_dir).normalized() if d.length() > 0.01 else a_dir
 	marker_b.visible = true
 	marker_b.position = Vector3(b.x, b_y + 0.14, b.y)
-	pts = sample(game, a, a_dir, a_y, b, b_dir, b_y)
+	var r := route(game, a, a_dir, a_y, b, b_dir, b_y, square, b_link != null)
+	pts = r["pts"]
+	b_dir = r["db"]
+	route_mode = r["mode"]
 	_validate()
 	_draw_preview()
 	var msgs := ["Tap the check to build", "Crosses something - you can still build it", why]
@@ -431,7 +654,7 @@ func next_or_build() -> void:
 	var carry := ""
 	if last_belt != null:
 		carry = game.belt_item(last_belt)
-	var nb: Dictionary = game._build_belt(a, a_dir, a_y, a_link, b, b_dir, b_y, b_link, pts, carry)
+	var nb: Dictionary = game._build_belt(a, a_dir, a_y, a_link, b, b_dir, b_y, b_link, pts, carry, square)
 	last_belt = nb
 	if link_b != null:
 		end()
@@ -516,7 +739,7 @@ func _build_ui() -> void:
 	bar.add_child(game._round_button(44, game.placer._ic_x, end))
 	bar.add_child(game._round_button(44, _ic_back, back))
 	snap_btn = Button.new()
-	snap_btn.text = "Snap: Grid"
+	snap_btn.text = "Square"
 	snap_btn.focus_mode = Control.FOCUS_NONE
 	snap_btn.custom_minimum_size = Vector2(86, 44)
 	snap_btn.add_theme_font_override("font", game.font_b)
@@ -526,8 +749,8 @@ func _build_ui() -> void:
 	for st in ["normal", "hover", "pressed"]:
 		snap_btn.add_theme_stylebox_override(st, game._soft(Color(1, 1, 1, 0.85), 22))
 	snap_btn.pressed.connect(func():
-		snap_grid = not snap_grid
-		snap_btn.text = "Snap: Grid" if snap_grid else "Snap: Free"
+		square = not square
+		snap_btn.text = "Square" if square else "Curved"
 		_update())
 	bar.add_child(snap_btn)
 	next_btn = game._round_button(52, _ic_next, next_or_build)

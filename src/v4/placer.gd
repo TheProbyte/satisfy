@@ -23,13 +23,13 @@ const FOOT := {
 # Machine ports in the footprint's own frame (centre-relative, before rotation).
 # `d` points outward from the machine. Belts leave "out" ports and enter "in" ports.
 const PORTS := {
-	"miner": [{"p": Vector2(0.5, 0), "d": Vector2(1, 0), "k": "out"}],
-	"harvester": [{"p": Vector2(0.5, 0), "d": Vector2(1, 0), "k": "out"}],
-	"smelter": [{"p": Vector2(-1, -0.5), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(1, -0.5), "d": Vector2(1, 0), "k": "out"}],
-	"constructor": [{"p": Vector2(-1, -0.5), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(1, -0.5), "d": Vector2(1, 0), "k": "out"}],
-	"hub": [{"p": Vector2(-1, 1.5), "d": Vector2(0, 1), "k": "in"}, {"p": Vector2(0, 1.5), "d": Vector2(0, 1), "k": "in"},
-		{"p": Vector2(1, 1.5), "d": Vector2(0, 1), "k": "in"}, {"p": Vector2(-1.5, 0.4), "d": Vector2(-1, 0), "k": "in"},
-		{"p": Vector2(-1.5, -0.6), "d": Vector2(-1, 0), "k": "in"}],
+	# each port sits where the building has room for a mouth/hood
+	"miner": [{"p": Vector2(0.5, -0.2), "d": Vector2(1, 0), "k": "out"}],
+	"smelter": [{"p": Vector2(-1, 0.15), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(1, 0.25), "d": Vector2(1, 0), "k": "out"}],
+	"constructor": [{"p": Vector2(-1, -0.1), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(1, 0.65), "d": Vector2(1, 0), "k": "out"}],
+	"hub": [{"p": Vector2(-1.5, -0.5), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(0.2, 1.5), "d": Vector2(0, 1), "k": "in"},
+		{"p": Vector2(1.5, -0.7), "d": Vector2(1, 0), "k": "in"}, {"p": Vector2(1.5, 0.0), "d": Vector2(1, 0), "k": "in"},
+		{"p": Vector2(0.7, -1.5), "d": Vector2(0, -1), "k": "in"}],
 }
 const SNAPS := ["Grid", "Free"]
 const STEP := {"Grid": 0.25, "Free": 0.0}
@@ -151,7 +151,7 @@ func begin(k: String, edit_rec = null) -> void:
 	game.world.add_child(ghost)
 	ghost_inner = Node3D.new()
 	ghost.add_child(ghost_inner)
-	game._build_prop(key, ghost_inner)
+	game._build_prop_full(key, ghost_inner)
 	var f: Array = FOOT[key]
 	ghost_inner.position = -Vector3(f[1].x, 0, f[1].y)
 	ghost_mat = StandardMaterial3D.new()

@@ -96,8 +96,8 @@ func _ready() -> void:
 		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
 	_boot_check()
-	if safe_mode:
-		get_viewport().msaa_3d = Viewport.MSAA_DISABLED
+	safe_mode = true    # one graphics mode: the light, smooth one
+	get_viewport().msaa_3d = Viewport.MSAA_DISABLED
 	_show_loading()
 	if _args.has("loadshot"):
 		_shot(0.25, _args["loadshot"])
@@ -120,7 +120,6 @@ func _ready() -> void:
 	add_child(belt_tool)
 	belt_tool.setup(self)
 	_build_belt_bar()
-	_build_graphics_button()
 	_set_progress(0.95, "Warming up")
 	# let every shader compile behind the loading screen
 	for i in range(6):
@@ -151,7 +150,7 @@ func _ready() -> void:
 	_refresh_chips()
 	loaded = true
 	_hide_loading()
-	_toast(gfx_note if gfx_note != "" else "Two fingers: twist to turn, pinch to zoom")
+	_toast("Two fingers: twist to turn, pinch to zoom")
 	get_tree().create_timer(1.0).timeout.connect(_render_icons)
 	get_tree().create_timer(20.0).timeout.connect(_boot_ok)
 	if _args.has("drawer"):
@@ -172,6 +171,10 @@ func _ready() -> void:
 		_place_test()
 	if _args.has("belttest"):
 		_belt_test()
+	if _args.has("rotshot"):
+		for e in placed:
+			if e["key"] == "smelter":
+				_move_placed(e, Vector2(9, 7.5), deg_to_rad(float(_args["rotshot"])), pad_y)
 	if _args.has("moveshot"):
 		for e in placed:
 			if e["key"] == "smelter":
@@ -244,10 +247,6 @@ func _notification(what: int) -> void:
 ## One place that applies Full or Light graphics, live.
 func _apply_graphics() -> void:
 	get_viewport().msaa_3d = Viewport.MSAA_DISABLED if safe_mode else Viewport.MSAA_2X
-	for c in world.get_children():
-		if c.has_meta("grass"):
-			var mm: MultiMesh = (c as MultiMeshInstance3D).multimesh
-			mm.visible_instance_count = mini(mm.instance_count, 3500 if safe_mode else 8000) if mm.instance_count > 1000 else int(mm.instance_count * (0.4 if safe_mode else 1.0))
 	sun.shadow_blur = 0.6 if safe_mode else 1.6
 
 
@@ -545,8 +544,8 @@ func _place_content() -> void:
 	await _budget(0.35)
 	var co_e := _build_placed("constructor", Vector2(9, 12), 0.0, pad_y, false)
 	await _budget(0.4)
-	var m1 := _build_placed("miner", Vector2(5.5, 8.5), 0.0, pad_y, false, {"product": "ironsand"})
-	var m2 := _build_placed("miner", Vector2(5.5, 11.5), 0.0, pad_y, false, {"product": "copper_ore"})
+	var m1 := _build_placed("miner", Vector2(5.5, 9.35), 0.0, pad_y, false, {"product": "ironsand"})
+	var m2 := _build_placed("miner", Vector2(5.5, 12.1), 0.0, pad_y, false, {"product": "copper_ore"})
 	await _budget()
 	_keep(P4.ore(world, Vector3(6, pad_y, 5), "iron"))
 	_keep(P4.ore(world, Vector3(5, pad_y, 13), "copper"))
@@ -590,7 +589,7 @@ func _place_content() -> void:
 	_keep(P4.bush(world, _at(15.5, 12.5), 2))
 	_set_progress(0.8, "Growing grass")
 	await _budget()
-	W4.grass(world, sample, N, {}, 3500 if safe_mode else 8000)
+	W4.grass(world, sample, N, {}, 3500)
 	_setup_occupancy()
 	await _budget(0.88)
 	_make_life(rng)
@@ -1506,6 +1505,15 @@ func _build_prop(key: String, parent: Node3D) -> Dictionary:
 	return {}
 
 
+## The building plus its conveyor hoods (used for real objects, ghosts and previews).
+func _build_prop_full(key: String, parent: Node3D) -> Dictionary:
+	var rec := _build_prop(key, parent)
+	if PL.PORTS.has(key):
+		var f: Array = PL.FOOT[key]
+		parent.set_meta("hoods", P4.port_hoods(parent, PL.PORTS[key], f[1]))
+	return rec
+
+
 func _size_of(key: String) -> int:
 	return 2 if key in ["smelter", "constructor", "laundry", "foundation2"] else 1
 
@@ -1552,9 +1560,14 @@ func _card(card: Array) -> Control:
 		var model := Node3D.new()
 		turn.add_child(model)
 		if key == "belt":
-			BeltSys.build_mesh(model, [Vector3(0, 0, 1.0), Vector3(1.0, 0, 1.0), Vector3(1.6, 0, 0.6), Vector3(2.0, 0, 0.0)], 0.0)
+			var bp := [Vector3(0, 0, 1.0), Vector3(0.9, 0, 1.0)]
+			for i in range(1, 9):
+				var ang := PI / 2.0 - i * PI / 16.0
+				bp.append(Vector3(0.9 + cos(ang + PI) * -0.0 + 0.45 * sin(i * PI / 16.0), 0, 1.0 - 0.45 * (1.0 - cos(i * PI / 16.0))))
+			bp.append(Vector3(1.35, 0, 0.0))
+			BeltSys.build_mesh(model, bp, 0.0)
 		else:
-			_build_prop(key, model)
+			_build_prop_full(key, model)
 		var s := float(_size_of(key))
 		model.position = -Vector3(s * 0.5, 0, s * 0.5)
 		var cc := Camera3D.new()
@@ -1621,11 +1634,11 @@ func _build_placed(key: String, pos: Vector2, rot: float, y: float, pop: bool, e
 	var inner := Node3D.new()
 	inner.position = -Vector3(f[1].x, 0, f[1].y)
 	pivot.add_child(inner)
-	var rec := _build_prop(key, inner)
+	var rec := _build_prop_full(key, inner)
 	if not rec.is_empty():
 		_keep_local(rec)
 	var is_found := key.begins_with("foundation")
-	var entry := {"id": _next_id, "key": key, "pos": pos, "rot": rot, "y": y, "pivot": pivot,
+	var entry := {"inner": inner, "id": _next_id, "key": key, "pos": pos, "rot": rot, "y": y, "pivot": pivot,
 		"product": extra.get("product", _default_product(key))}
 	_next_id += 1
 	var ob := {"pos": pos, "half": f[0] * 0.5, "rot": rot, "kind": "foundation" if is_found else "building",
@@ -1728,12 +1741,12 @@ var selected_belt = null
 func _link_belt(ea: Dictionary, pa: int, eb: Dictionary, pb: int) -> void:
 	var A: Dictionary = ports_of(ea)[pa]
 	var B: Dictionary = ports_of(eb)[pb]
-	var pts := BeltSys.sample(self, A["pos"], A["dir"], A["y"], B["pos"], -(B["dir"] as Vector2), B["y"])
-	_build_belt(A["pos"], A["dir"], A["y"], {"id": ea["id"], "port": pa}, B["pos"], -(B["dir"] as Vector2), B["y"], {"id": eb["id"], "port": pb}, pts)
+	var r := BeltSys.route(self, A["pos"], A["dir"], A["y"], B["pos"], -(B["dir"] as Vector2), B["y"], true, true)
+	_build_belt(A["pos"], A["dir"], A["y"], {"id": ea["id"], "port": pa}, B["pos"], -(B["dir"] as Vector2), B["y"], {"id": eb["id"], "port": pb}, r["pts"], "", true)
 
 
-func _build_belt(a: Vector2, da: Vector2, ya: float, la, b: Vector2, db: Vector2, yb: float, lb, pts: Array, carry: String = "") -> Dictionary:
-	var bl := {"a": a, "da": da, "ya": ya, "la": la, "b": b, "db": db, "yb": yb, "lb": lb, "items": [], "carry": carry}
+func _build_belt(a: Vector2, da: Vector2, ya: float, la, b: Vector2, db: Vector2, yb: float, lb, pts: Array, carry: String = "", square: bool = true) -> Dictionary:
+	var bl := {"a": a, "da": da, "ya": ya, "la": la, "b": b, "db": db, "yb": yb, "lb": lb, "items": [], "carry": carry, "square": square}
 	belts.append(bl)
 	_belt_geometry(bl, pts)
 	return bl
@@ -1799,7 +1812,9 @@ func _reroute_belt(bl: Dictionary) -> void:
 			bl["b"] = B["pos"]
 			bl["db"] = -(B["dir"] as Vector2)
 			bl["yb"] = B["y"]
-	_belt_geometry(bl, BeltSys.sample(self, bl["a"], bl["da"], bl["ya"], bl["b"], bl["db"], bl["yb"]))
+	var r := BeltSys.route(self, bl["a"], bl["da"], bl["ya"], bl["b"], bl["db"], bl["yb"], bl.get("square", true), bl["lb"] != null)
+	bl["db"] = r["db"]
+	_belt_geometry(bl, r["pts"])
 
 
 func _remove_belt(bl: Dictionary) -> void:
@@ -2383,9 +2398,19 @@ func _belt_test() -> void:
 		if e["key"] == "smelter":
 			sm = e
 	# 1) ports land exactly where the old conveyor ends were
-	res["smelter_out_port"] = (ports_of(sm)[1]["pos"] as Vector2).distance_to(Vector2(10, 8.5)) < 0.001
+	res["smelter_out_port"] = (ports_of(sm)[1]["pos"] as Vector2).distance_to(Vector2(10, 9.25)) < 0.001
 	res["four_start_belts"] = belts.size() == 4
-	res["belt1_ends"] = (belts[0]["a"] as Vector2).distance_to(Vector2(6, 8.5)) < 0.001 and (belts[0]["b"] as Vector2).distance_to(Vector2(8, 8.5)) < 0.001
+	res["belt1_ends"] = (belts[0]["a"] as Vector2).distance_to(Vector2(6, 9.15)) < 0.001 and (belts[0]["b"] as Vector2).distance_to(Vector2(8, 9.15)) < 0.001
+	# all starting belts are right-angled and buildable
+	var all_square := true
+	for bl in belts:
+		var ok_b: bool = _is_square(bl) and BeltSys.max_turn(bl["pts"]) <= BeltSys.MAX_TURN
+		if not ok_b:
+			print("not square: ", bl["a"], " -> ", bl["b"])
+		all_square = all_square and ok_b
+	res["start_belts_square"] = all_square
+	# hoods sit exactly on the ports, even after a 90 degree turn
+	res["hoods_on_ports"] = _hoods_match(sm)
 	res["items_on_belt"] = belts[0]["items"].size() > 0
 	# 2) move the smelter through the real tap path; belts follow its ports
 	await _tap_world(Vector3(9, pad_y + 0.3, 9))
@@ -2408,6 +2433,21 @@ func _belt_test() -> void:
 		if bl["la"] != null and bl["la"]["id"] == sm["id"]:
 			out_ok = (bl["a"] as Vector2).distance_to(pout) < 0.001
 	res["belts_follow"] = into_ok and out_ok
+	var still_square := true
+	for bl in belts:
+		if (bl["la"] != null and bl["la"]["id"] == sm["id"]) or (bl["lb"] != null and bl["lb"]["id"] == sm["id"]):
+			still_square = still_square and _is_square(bl)
+	res["moved_belts_still_square"] = still_square
+	# turn it 90 degrees: hoods still on ports
+	_move_placed(sm, sm["pos"], PI / 2.0, sm["y"])
+	res["hoods_after_90"] = _hoods_match(sm)
+	# 15 degrees off the grid: belts fall back to smooth curves without kinks
+	_move_placed(sm, sm["pos"], deg_to_rad(15.0), sm["y"])
+	res["15deg_smooth"] = _sm_belts_ok(sm, BeltSys.MAX_TURN)
+	# facing away (105 degrees): still builds (it has to loop), no sharp kink
+	_move_placed(sm, sm["pos"], PI / 2.0 + deg_to_rad(15.0), sm["y"])
+	res["facing_away_builds"] = _sm_belts_ok(sm, BeltSys.MAX_TURN * 1.6)
+	_move_placed(sm, sm["pos"], 0.0, sm["y"])
 	# 3) the old spot is free again (and grass grows back there)
 	_start_placing("smelter")
 	placer.raw = Vector2(9, 9)
@@ -2430,6 +2470,19 @@ func _belt_test() -> void:
 	await _touch_ev(1, c + Vector2(120, 0), false)
 	await _touch_ev(0, c + Vector2(-40, 0), false)
 	res["pinch_keeps_belt_end"] = belt_tool.a.distance_to(a0) < 0.001
+	# 4a) a free belt to a diagonal target: first and last legs on the grid, 90 degrees apart
+	belt_tool.end()
+	_start_belt()
+	belt_tool.a_raw = Vector2(14.0, 11.0)
+	belt_tool._update()
+	belt_tool.next_or_build()
+	belt_tool.b_raw = Vector2(15.5, 12.5)
+	belt_tool._update()
+	var tp: Array = belt_tool.pts
+	var f0 := Vector2(tp[1].x - tp[0].x, tp[1].z - tp[0].z).normalized()
+	var f1 := Vector2(tp[tp.size() - 1].x - tp[tp.size() - 2].x, tp[tp.size() - 1].z - tp[tp.size() - 2].z).normalized()
+	var axis_ok := (absf(f0.x) > 0.99 or absf(f0.y) > 0.99) and (absf(f1.x) > 0.99 or absf(f1.y) > 0.99)
+	res["diagonal_is_L"] = belt_tool.state != 2 and axis_ok and absf(f0.dot(f1)) < 0.02
 	# 4b) free starts work in every direction and leave toward the end
 	var dirs_ok := true
 	for d in [Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1), Vector2(1, 0)]:
@@ -2475,3 +2528,39 @@ func _belt_test() -> void:
 		ok = ok and res[k]
 	print("BELTTEST ", res, " ", "PASS" if ok else "FAIL")
 	get_tree().quit()
+
+
+## First and last legs leave/arrive straight along the port directions.
+func _is_square(bl: Dictionary) -> bool:
+	var p: Array = bl["pts"]
+	if p.size() < 2:
+		return false
+	var f0 := Vector2(p[1].x - p[0].x, p[1].z - p[0].z).normalized()
+	var f1 := Vector2(p[p.size() - 1].x - p[p.size() - 2].x, p[p.size() - 1].z - p[p.size() - 2].z).normalized()
+	return f0.dot((bl["da"] as Vector2).normalized()) > 0.995 and f1.dot((bl["db"] as Vector2).normalized()) > 0.995
+
+
+func _hoods_match(e: Dictionary) -> bool:
+	var inner: Node3D = e["inner"]
+	var locs: Array = inner.get_meta("hoods", [])
+	var ports := ports_of(e)
+	if locs.size() != ports.size():
+		return false
+	for i in range(locs.size()):
+		# from the object's real transform (ignores the pop animation's scale)
+		var w: Vector3 = Vector3(e["pos"].x, e["y"], e["pos"].y) + Basis(Vector3.UP, -e["rot"]) * (inner.position + (locs[i] as Vector3))
+		if Vector2(w.x, w.z).distance_to(ports[i]["pos"]) > 0.01:
+			print("hood ", i, " at ", Vector2(w.x, w.z), " port at ", ports[i]["pos"])
+			return false
+	return true
+
+
+func _sm_belts_ok(sm: Dictionary, limit: float) -> bool:
+	var ok := true
+	for bl in belts:
+		if (bl["la"] != null and bl["la"]["id"] == sm["id"]) or (bl["lb"] != null and bl["lb"]["id"] == sm["id"]):
+			var mt := BeltSys.max_turn(bl["pts"])
+			if not (bl["pts"].size() > 2 and mt <= limit):
+				print("belt kink: max_turn=", snappedf(mt, 0.01), " limit=", limit, " a=", bl["a"], " b=", bl["b"])
+				ok = false
+	return ok
