@@ -552,6 +552,51 @@ static func palm(parent: Node3D, at: Vector3, v: int) -> Dictionary:
 	return r
 
 
+## A round, cozy broadleaf tree (the forest's wood). v: 0 deep green, 1 fresh, 2 golden.
+static func tree(parent: Node3D, at: Vector3, v: int) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	var bark := Color("#8a6446")
+	var hgt: float = [0.78, 0.98, 0.66][v]
+	var bend := Vector3([0.07, -0.05, 0.04][v], 0, [0.03, 0.06, -0.06][v])
+	var pts := []
+	var radii := []
+	for i in range(8):
+		var t := i / 7.0
+		pts.append(Vector3(0.5, 0, 0.5) + bend * t * t + Vector3(0, hgt * t, 0))
+		radii.append(lerpf(0.085, 0.055, t))
+	k.tube(pts, radii, bark, PLANKS, 9, false)
+	k.lump(Vector3(0.5, 0.02, 0.5), 0.11, bark.darkened(0.15), PLAIN, Vector3(1.3, 0.35, 1.3), 0.25, 2.0 + v)
+	var mid: Vector3 = pts[5]
+	k.rod(mid, mid + Vector3(0.16, 0.16, -0.06), 0.022, bark, PLAIN, 6)
+	k.rod(mid - Vector3(0, 0.08, 0), mid + Vector3(-0.13, 0.1, 0.1), 0.02, bark, PLAIN, 6)
+	k.commit(n)
+	var top: Vector3 = pts[pts.size() - 1]
+	var crown := Node3D.new()
+	crown.position = top
+	n.add_child(crown)
+	var ck := _kit(-hgt)
+	ck.ao_floor = 0.7
+	var sets := [[Color("#4f9440"), Color("#5ea64a"), Color("#3f8238")],
+		[Color("#6cb54e"), Color("#82c45a"), Color("#5aa646")],
+		[Color("#9fbf4e"), Color("#c2c95a"), Color("#88b049")]]
+	var g: Array = sets[v]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 70 + v
+	var size: float = [1.0, 1.12, 0.9][v]
+	ck.lump(Vector3(0, 0.16, 0) * size, 0.36 * size, g[0], FOLIAGE, Vector3(1, 0.86, 1), 0.16, 1.0 + v)
+	for i in range(5):
+		var a := i * TAU / 5.0 + rng.randf() * 0.5
+		var rr := rng.randf_range(0.18, 0.26) * size
+		var p := Vector3(cos(a) * rr, rng.randf_range(0.0, 0.22) * size, sin(a) * rr)
+		ck.lump(p, rng.randf_range(0.18, 0.25) * size, g[i % 3], FOLIAGE, Vector3(1, 0.85, 1), 0.2, rng.randf() * 10.0)
+	ck.lump(Vector3(0.02, 0.4, -0.02) * size, 0.2 * size, g[1].lightened(0.06), FOLIAGE, Vector3(1, 0.8, 1), 0.2, 5.0 + v)
+	ck.commit(crown)
+	r["anim"].append({"kind": "sway", "node": crown, "amp": 0.022, "speed": 0.8 + v * 0.15})
+	return r
+
+
 static func bush(parent: Node3D, at: Vector3, v: int) -> Dictionary:
 	var n := _node(parent, at)
 	var k := _kit()
@@ -600,6 +645,79 @@ static func ore(parent: Node3D, at: Vector3, kind: String) -> Dictionary:
 			k.box(p, Vector3(0.045, 0.14, 0.045), c2, LIT if kind == "iron" else METAL, 0.01, Basis(Vector3(rng.randf() - 0.5, 0, rng.randf() - 0.5).normalized(), 0.3))
 	k.commit(n)
 	return _rec(n)
+
+
+## A resource node: a fixed outcrop drills will sit on. Rich nodes are bigger
+## and sparkle. kinds: ironsand, copper, clay, stone.
+static func res_node(parent: Node3D, at: Vector3, kind: String, rich: bool) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	var sz := 1.25 if rich else 1.0
+	var pal := {
+		"ironsand": [Color("#5f5a6e"), Color("#8f8cb8"), Color("#d4d0f4"), LIT],
+		"copper": [Color("#b8b2bf"), Color("#e0874e"), Color("#6fd0b0"), METAL],
+		"clay": [Color("#a8785a"), Color("#c9805a"), Color("#e6b08a"), PLAIN],
+		"stone": [Color("#b6b1c0"), Color("#d6d0c6"), Color("#ece6da"), STONEY],
+	}
+	var c: Array = pal.get(kind, pal["stone"])
+	var rng := RandomNumberGenerator.new()
+	rng.seed = kind.hash() + (7 if rich else 0)
+	var mid := Vector3(0.5, 0, 0.5)
+	if kind == "ironsand":
+		# a dark, glittering patch of sand with lumps of ore on it
+		k.lump(mid + Vector3(0, 0.0, 0), 0.46 * sz, c[0], PLAIN, Vector3(1.2, 0.12, 1.0), 0.25, 2.0, true)
+		for i in range(6):
+			var a := rng.randf() * TAU
+			var rr := rng.randf_range(0.05, 0.3) * sz
+			k.lump(mid + Vector3(cos(a) * rr, 0.04, sin(a) * rr), rng.randf_range(0.06, 0.1) * sz, c[1], METAL, Vector3(1.1, 0.7, 1), 0.3, float(i))
+	elif kind == "clay":
+		# soft, wet-looking mounds
+		k.lump(mid, 0.4 * sz, c[0], PLAIN, Vector3(1.3, 0.35, 1.1), 0.2, 3.0, true)
+		for i in range(4):
+			var a2 := i * TAU / 4.0 + rng.randf() * 0.6
+			var rr2 := rng.randf_range(0.12, 0.26) * sz
+			k.lump(mid + Vector3(cos(a2) * rr2, 0.08, sin(a2) * rr2), rng.randf_range(0.1, 0.15) * sz, c[1], PLAIN, Vector3(1, 0.7, 1), 0.2, float(i) + 4.0, true)
+	else:
+		k.lump(mid + Vector3(0, 0.05, 0), 0.3 * sz, c[0], STONEY, Vector3(1.2, 0.55, 1.0), 0.15, 4.0, true)
+		for i in range(5):
+			var a3 := rng.randf() * TAU
+			var rr3 := rng.randf_range(0.05, 0.28) * sz
+			var p := mid + Vector3(cos(a3) * rr3, 0.12 + (0.3 - rr3) * 0.4, sin(a3) * rr3)
+			if kind == "stone":
+				k.box(p - Vector3(0, 0.05, 0), Vector3(0.12, 0.1, 0.1) * sz, c[1], STONEY, 0.02, Basis(Vector3.UP, rng.randf() * TAU))
+			else:
+				k.lump(p, rng.randf_range(0.05, 0.08) * sz, c[1], METAL, Vector3(1, 0.9, 1), 0.3, float(i))
+	# crystals / cut blocks on top (more on rich nodes)
+	for i in range(5 if rich else 3):
+		var a4 := rng.randf() * TAU
+		var rr4 := rng.randf_range(0.05, 0.22) * sz
+		var p4 := mid + Vector3(cos(a4) * rr4, 0.1, sin(a4) * rr4)
+		k.box(p4, Vector3(0.045, 0.14, 0.045) * sz, c[2], c[3], 0.01, Basis(Vector3(rng.randf() - 0.5, 0, rng.randf() - 0.5).normalized(), 0.3))
+	k.commit(n)
+	return r
+
+
+## The supply crate beside the lighthouse: stacked crates, a barrel and a pennant.
+static func supply(parent: Node3D, at: Vector3) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	k.box(Vector3(0.5, 0.0, 0.5), Vector3(0.92, 0.06, 0.92), WOOD_D, PLANKS, 0.02)
+	crate(k, Vector3(0.32, 0.06, 0.36), 0.36)
+	crate(k, Vector3(0.68, 0.06, 0.4), 0.32)
+	crate(k, Vector3(0.45, 0.42, 0.4), 0.28)
+	barrel(k, Vector3(0.66, 0.06, 0.74), 0.13, 0.32, Color("#9a6a40"))
+	k.cyl(Vector3(0.18, 0.06, 0.76), 0.018, 0.95, WOOD_D, PLAIN, -1.0, 0.0, 6)
+	k.commit(n)
+	var flag := Node3D.new()
+	flag.position = Vector3(0.18, 0.92, 0.76)
+	n.add_child(flag)
+	var fk := _kit(-0.9)
+	fk.box(Vector3(0.14, -0.08, 0), Vector3(0.26, 0.15, 0.012), TEAL, PLAIN, 0.01)
+	fk.commit(flag)
+	r["anim"].append({"kind": "flap", "node": flag, "amp": 0.3, "speed": 2.2})
+	return r
 
 
 ## Foundation platform (size s): sits on the ground, top at FOUND_TOP.

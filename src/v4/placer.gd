@@ -4,6 +4,7 @@ extends Node
 ## and click onto foundations. Nothing is built until the player taps ✓.
 
 const P4 = preload("res://src/v4/props4.gd")
+const IL = preload("res://src/v4/island.gd")
 
 # footprint size (tiles) and the footprint centre inside the builder's frame
 const FOOT := {
@@ -14,12 +15,16 @@ const FOOT := {
 	"lamp": [Vector2(0.3, 0.22), Vector2(0.58, 0.5)],
 	"laundry": [Vector2(1.8, 0.4), Vector2(1.0, 0.5)],
 	"palm": [Vector2(0.35, 0.35), Vector2(0.5, 0.5)],
+	"tree": [Vector2(0.4, 0.4), Vector2(0.5, 0.5)],
 	"bush": [Vector2(0.5, 0.5), Vector2(0.5, 0.5)],
 	"rock": [Vector2(0.6, 0.5), Vector2(0.55, 0.55)],
 	"foundation": [Vector2(1, 1), Vector2(0.5, 0.5)],
 	"foundation2": [Vector2(2, 2), Vector2(1, 1)],
 	"hub": [Vector2(3, 3), Vector2(1.5, 1.5)],
+	"crate": [Vector2(1, 1), Vector2(0.5, 0.5)],
 }
+## Things you can move but never remove.
+const KEEP := ["hub", "crate"]
 # Machine ports in the footprint's own frame (centre-relative, before rotation).
 # `d` points outward from the machine. Belts leave "out" ports and enter "in" ports.
 const PORTS := {
@@ -31,6 +36,8 @@ const PORTS := {
 		{"p": Vector2(1.5, -0.95), "d": Vector2(1, 0), "k": "in"}, {"p": Vector2(1.5, 0.05), "d": Vector2(1, 0), "k": "in"},
 		{"p": Vector2(0.7, -1.5), "d": Vector2(0, -1), "k": "in"}],
 }
+## Trees, bushes and rocks: movable, choppable, and cleared by anything built over them.
+const NATURE := ["palm", "tree", "bush", "rock"]
 const SNAPS := ["Grid", "Free"]
 const STEP := {"Grid": 0.25, "Free": 0.0}
 const ROT_STEP := {"Grid": 15.0, "Free": 15.0}
@@ -54,6 +61,8 @@ var raw_at_touch := Vector2.ZERO
 var multi := false        # a second finger joined this gesture: ignore it for the ghost
 var snap_i := 0
 var on_foundation = null
+var clears := []          # nature this placement would clear on confirm
+var ghost_var := 0        # variant of a new tree/bush/rock (so the ghost matches the result)
 
 var ghost: Node3D
 var ghost_inner: Node3D
@@ -151,7 +160,9 @@ func begin(k: String, edit_rec = null) -> void:
 	game.world.add_child(ghost)
 	ghost_inner = Node3D.new()
 	ghost.add_child(ghost_inner)
-	game._build_prop_full(key, ghost_inner)
+	if editing == null:
+		ghost_var = randi() % 3
+	game._build_prop_full(key, ghost_inner, editing.get("var", 0) if editing != null else ghost_var)
 	var f: Array = FOOT[key]
 	ghost_inner.position = -Vector3(f[1].x, 0, f[1].y)
 	ghost_mat = StandardMaterial3D.new()
@@ -177,7 +188,8 @@ func begin(k: String, edit_rec = null) -> void:
 	outline.visible = true
 	bar.visible = true
 	handle.visible = true
-	remove_btn.visible = editing != null and key != "hub"
+	remove_btn.visible = editing != null and not (key in KEEP)
+	remove_btn.get_meta("icon").queue_redraw()
 	_update()
 
 
@@ -209,14 +221,20 @@ func confirm() -> void:
 	var r := rot
 	var yy := y
 	var old = editing
+	var clear_now := clears.duplicate()
 	if old != null:
 		# move in place: same object, so belts attached to it can follow
 		editing = null
 		cancel()
+		game._clear_many(clear_now)
 		game._move_placed(old, p, r, yy)
+		game._changed()
 		return
 	cancel()
-	game._build_placed(k, p, r, yy, true)
+	game._clear_many(clear_now)
+	var extra := {"var": ghost_var} if k in NATURE else {}
+	game._build_placed(k, p, r, yy, true, extra)
+	game._changed()
 
 
 func remove_selected() -> void:
@@ -225,7 +243,11 @@ func remove_selected() -> void:
 	var old = editing
 	editing = null
 	cancel()
-	game._remove_placed(old, true)
+	if old["key"] in NATURE:
+		game._clear_nature(old)   # chopped: it gives wood, fiber or stone
+	else:
+		game._remove_placed(old, true)
+	game._changed()
 
 
 # ---------------------------------------------------------------------------
@@ -331,8 +353,12 @@ func _update() -> void:
 	grid_mat.set_shader_parameter("centre", pos)
 	place_btn.get_meta("icon").queue_redraw()
 	var msg := "On a foundation" if on_foundation != null else "Drag to slide, tap to jump"
+	if editing != null and key in NATURE:
+		msg = "Drag to move it, or chop it (%s)" % game._yield_text(game._nature_yield(editing))
 	if state == TOUCHING:
 		msg = "Touching something - you can still place it"
+		if not clears.is_empty():
+			msg = "Clears %s" % game._clear_summary(clears)
 	elif state == BLOCKED:
 		msg = "Can't build here"
 	hint.text = msg
@@ -347,8 +373,10 @@ func _magnet(p: Vector2, gh: Vector2, r: float) -> Array:
 	for o in game.obstacles:
 		if editing != null and o.get("rec") == editing:
 			continue
-		if o["kind"] == "belt":
-			continue   # curvy and they re-route: never a magnet
+		if o["kind"] == "belt" or o["kind"] == "nature":
+			continue   # belts re-route and trees are scattered: never a magnet
+		if (o["pos"] as Vector2).distance_to(p) > (o["half"] as Vector2).length() + gh.length() + 0.6:
+			continue
 		var orot: float = o["rot"]
 		var rel := wrapf(r - orot, -PI, PI)
 		var off90 := absf(fposmod(rel + PI / 4.0, PI / 2.0) - PI / 4.0)
@@ -429,14 +457,28 @@ func _check(p: Vector2, size: Vector2, r: float, is_found: bool) -> int:
 		if q.x < 0.5 or q.y < 0.5 or q.x > game.N - 0.5 or q.y > game.N - 0.5:
 			return BLOCKED
 		var e: float = game.sample.call(q.x, q.y)
+		# judged against the tide's extremes, so nothing ever floods or runs aground later
 		if key == "harvester":
-			if e > game.water - 0.005:
+			if e > IL.LOW_WATER - 0.005:
 				return BLOCKED
-		elif e < game.water + 0.01 and on_foundation == null:
+		elif e < IL.HIGH_WATER + 0.005 and on_foundation == null:
 			return BLOCKED
 	var st := OK
+	clears = []
+	var reach := half.length()
+	var self_nat := key in NATURE
 	for o in game.obstacles:
+		if (o["pos"] as Vector2).distance_to(p) > reach + (o["half"] as Vector2).length():
+			continue
 		if editing != null and o.get("rec") == editing:
+			continue
+		if o["kind"] == "nature":
+			if not obb_overlap(p, half, r, o["pos"], o["half"], o["rot"]):
+				continue
+			# buildings, foundations and belts clear nature; a tree beside a tree just touches
+			st = maxi(st, TOUCHING)
+			if not self_nat:
+				clears.append(o["rec"])
 			continue
 		if editing != null and o.has("belt"):
 			var bl: Dictionary = o["belt"]
@@ -555,7 +597,7 @@ func _build_ui() -> void:
 		snap_btn.add_theme_stylebox_override(st, game._soft(Color(1, 1, 1, 0.85), 22))
 	snap_btn.pressed.connect(cycle_snap)
 	bar.add_child(snap_btn)
-	remove_btn = game._round_button(44, _ic_trash, remove_selected)
+	remove_btn = game._round_button(44, _ic_remove, remove_selected)
 	bar.add_child(remove_btn)
 	bar.add_child(game._round_button(44, _ic_x, func(): cancel()))
 	place_btn = game._round_button(52, _ic_check, confirm)
@@ -603,6 +645,25 @@ func _ic_x(ci: Control, c: Vector2, r: float) -> void:
 	var col := Color("#c0605a")
 	ci.draw_line(c + Vector2(-r, -r) * 0.55, c + Vector2(r, r) * 0.55, col, r * 0.26, true)
 	ci.draw_line(c + Vector2(r, -r) * 0.55, c + Vector2(-r, r) * 0.55, col, r * 0.26, true)
+
+
+func _ic_remove(ci: Control, c: Vector2, r: float) -> void:
+	if editing != null and editing["key"] in NATURE:
+		_ic_axe(ci, c, r)
+	else:
+		_ic_trash(ci, c, r)
+
+
+func _ic_axe(ci: Control, c: Vector2, r: float) -> void:
+	# a little wood axe: handle and a curved head
+	var handle := Color("#9a6a40")
+	var head := Color("#6f7d86")
+	ci.draw_line(c + Vector2(-r * 0.55, r * 0.75), c + Vector2(r * 0.35, -r * 0.6), handle, r * 0.22, true)
+	var hc := c + Vector2(r * 0.25, -r * 0.45)
+	var pts := PackedVector2Array([hc + Vector2(-r * 0.15, -r * 0.35), hc + Vector2(r * 0.55, -r * 0.45),
+		hc + Vector2(r * 0.7, r * 0.05), hc + Vector2(r * 0.55, r * 0.5), hc + Vector2(-r * 0.05, r * 0.25)])
+	ci.draw_colored_polygon(pts, head)
+	ci.draw_line(hc + Vector2(r * 0.62, -r * 0.38), hc + Vector2(r * 0.62, r * 0.42), Color("#c8d2d8"), r * 0.1, true)
 
 
 func _ic_trash(ci: Control, c: Vector2, r: float) -> void:

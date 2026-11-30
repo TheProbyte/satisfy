@@ -1,7 +1,8 @@
 extends Node
-## Tidewater Cozy Lab (v0.4): soft, painterly 3D island. Smooth camera
-## (drag to pan, two-finger twist to rotate, pinch to zoom, slider to tilt),
-## sun and sky through the day, gentle weather, and a drag-and-pop build demo.
+## Tidewater: a soft, painterly 3D island you build a cozy factory on.
+## Smooth camera (drag to pan, two-finger twist to rotate, pinch to zoom,
+## slider to tilt), day and night, gentle weather and tides, building,
+## conveyors, nature to clear, and a saved island.
 
 const SH = preload("res://src/v4/shaders4.gd")
 const W4 = preload("res://src/v4/world4.gd")
@@ -9,15 +10,18 @@ const P4 = preload("res://src/v4/props4.gd")
 const Kit = preload("res://src/v4/kit.gd")
 const PL = preload("res://src/v4/placer.gd")
 const BeltSys = preload("res://src/v4/belts.gd")
+const IL = preload("res://src/v4/island.gd")
 
-const N := 24
-const PAD := Rect2i(4, 4, 13, 10)
+const N := IL.N
+const PAD := IL.PAD
 const TIMES := [["Morning", 0.31], ["Noon", 0.47], ["Sunset", 0.775], ["Night", 0.0], ["Cycle", -1.0]]
 const WEATHERS := ["Clear", "Rain", "Mist", "Storm"]
 
 var elev := PackedFloat32Array()
-var heights: Image
 var sample: Callable
+var hmap_tex: Texture2D
+var grass_mats := []
+var nodes := []        # resource nodes: {type, pos, rich, obstacle}
 var pad_y := 0.0
 
 # scene
@@ -95,6 +99,20 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	# tests and screenshots use the old demo factory and never touch the real save
+	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
+		if _args.has(f):
+			starter = true
+	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave")
+	if _args.has("savetest"):
+		no_save = false
+		save_path = "user://test_island.json"
+		if _args["savetest"] == "1" and FileAccess.file_exists(save_path):
+			DirAccess.remove_absolute(save_path)
+		if _args["savetest"] == "3":
+			var bad := FileAccess.open(save_path, FileAccess.WRITE)
+			bad.store_string("{\"save\": 1, \"map\": 1, \"placed\": [{\"k\": \"hub\", \"p\": \"oops\"}], \"belts\": 7")
+			bad.close()
 	_boot_check()
 	safe_mode = true    # one graphics mode: the light, smooth one
 	get_viewport().msaa_3d = Viewport.MSAA_DISABLED
@@ -107,10 +125,14 @@ func _ready() -> void:
 	_make_map()
 	_set_progress(0.05, "Shaping the island")
 	await get_tree().process_frame
-	_build_scene()
+	_last_yield = Time.get_ticks_msec()
+	print("PROFILE map_ms=%d" % (Time.get_ticks_msec() - t0))
+	await _build_scene()
+	print("PROFILE scene_ms=%d" % (Time.get_ticks_msec() - t0))
 	_set_progress(0.2, "Filling the sea")
 	await get_tree().process_frame
 	await _place_content()
+	print("PROFILE content_ms=%d" % (Time.get_ticks_msec() - t0))
 	_register_static()
 	_build_ui()
 	placer = preload("res://src/v4/placer.gd").new()
@@ -150,11 +172,24 @@ func _ready() -> void:
 	_refresh_chips()
 	loaded = true
 	_hide_loading()
-	_toast("Two fingers: twist to turn, pinch to zoom")
+	_toast(save_note if save_note != "" else "Two fingers: twist to turn, pinch to zoom")
 	get_tree().create_timer(1.0).timeout.connect(_render_icons)
 	get_tree().create_timer(20.0).timeout.connect(_boot_ok)
 	if _args.has("drawer"):
 		_open_drawer(_args["drawer"])
+	if _args.has("menu"):
+		_toggle_menu()
+	if _args.has("chopshot"):
+		# select the tree nearest the view centre, as if tapped
+		var best = null
+		for e in placed:
+			if e["key"] == _args["chopshot"] and (best == null or Vector2(target.x, target.z).distance_to(e["pos"]) < Vector2(target.x, target.z).distance_to(best["pos"])):
+				best = e
+		if best != null:
+			target = Vector3(best["pos"].x, pad_y, best["pos"].y)
+			cur_target = target
+			_placing_changed(true)
+			placer.begin(best["key"], best)
 	if _args.has("ghost"):
 		_start_placing(_args["ghost"])
 		if _args.has("ghostat"):
@@ -171,17 +206,21 @@ func _ready() -> void:
 		_place_test()
 	if _args.has("belttest"):
 		_belt_test()
+	if _args.has("naturetest"):
+		_nature_test()
+	if _args.has("savetest"):
+		_save_test(_args["savetest"])
 	if _args.has("rotshot"):
 		for e in placed:
 			if e["key"] == "smelter":
-				_move_placed(e, Vector2(9, 7.5), deg_to_rad(float(_args["rotshot"])), pad_y)
+				_move_placed(e, _o(9, 7.5), deg_to_rad(float(_args["rotshot"])), pad_y)
 	if _args.has("moveshot"):
 		for e in placed:
 			if e["key"] == "smelter":
-				_move_placed(e, Vector2(9, 7), 0.0, pad_y)
+				_move_placed(e, _o(9, 7), 0.0, pad_y)
 	if _args.has("drawshot"):
 		_start_belt()
-		belt_tool.draw_between(Vector2(16.5, 12.5), Vector2(15.1, 6.0))
+		belt_tool.draw_between(_o(16.5, 12.5), _o(15.1, 6.0))
 	if _args.has("buildshot"):
 		_build_shot()
 	if _args.has("shot"):
@@ -238,6 +277,8 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_WM_GO_BACK_REQUEST:
 		# leaving the app (even during loading) is a quit, not a crash
 		_boot_ok()
+		if loaded:
+			_save_game()
 
 
 ## One place that applies Full or Light graphics, live.
@@ -368,26 +409,8 @@ func _budget(progress: float = -1.0) -> void:
 # Map
 # ======================================================================
 func _make_map() -> void:
-	elev.resize(N * N)
-	var noise := FastNoiseLite.new()
-	noise.seed = 5
-	noise.frequency = 0.17
-	for y in range(N):
-		for x in range(N):
-			var d := Vector2((x + 0.5 - 11.0), (y + 0.5 - 10.0) / 0.92).length()
-			var e := 0.80 - d * 0.042 + noise.get_noise_2d(x, y) * 0.05
-			var dl := Vector2(x + 0.5 - 18.5, y + 0.5 - 16.0).length()
-			if dl < 5.0:
-				e = lerpf(e, 0.43 + dl * 0.008, clampf(1.4 - dl / 4.0, 0.0, 1.0))
-			if PAD.has_point(Vector2i(x, y)):
-				e = 0.68
-			elev[y * N + x] = clampf(e, 0.0, 1.0)
-	heights = Image.create(N, N, false, Image.FORMAT_L8)
-	for y in range(N):
-		for x in range(N):
-			var e := elev[y * N + x]
-			heights.set_pixel(x, y, Color(e, e, e))
-	pad_y = W4.y_of(0.68)
+	elev = IL.elevation()
+	pad_y = W4.y_of(IL.PAD_E)
 
 
 func gy(x: float, z: float) -> float:
@@ -445,7 +468,8 @@ func _build_scene() -> void:
 	cam.far = 2500.0
 	world.add_child(cam)
 	cam.current = true
-	var w := W4.build(world, elev, N, heights)
+	var w: Dictionary = await W4.build(world, elev, N, self)
+	hmap_tex = w["hmap"]
 	ground_mat = w["ground_mat"]
 	water_mat = w["water_mat"]
 	water_node = w["water"]
@@ -531,65 +555,137 @@ func _place_content() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 11
 	_last_yield = Time.get_ticks_msec()
-	_set_progress(0.25, "Building the workshops")
-	# The starting factory is made of ordinary placed objects, so every piece
-	# can be moved, rotated (and, except the hub, removed) like anything built later.
-	var hub_e := _build_placed("hub", Vector2(13.5, 6.5), 0.0, pad_y, false)
+	origin = Vector2(PAD.position) - Vector2(4, 4)
+	_set_progress(0.25, "Finding ore")
+	_build_nodes()
+	_build_harbour()
 	await _budget(0.3)
-	var sm_e := _build_placed("smelter", Vector2(9, 9), 0.0, pad_y, false)
-	await _budget(0.35)
-	var co_e := _build_placed("constructor", Vector2(9, 12), 0.0, pad_y, false)
-	await _budget(0.4)
-	var m1 := _build_placed("miner", Vector2(5.5, 9.35), 0.0, pad_y, false, {"product": "ironsand"})
-	var m2 := _build_placed("miner", Vector2(5.5, 12.1), 0.0, pad_y, false, {"product": "copper_ore"})
+	var from_save := false
+	if starter:
+		_set_progress(0.32, "Building the workshops")
+		await _build_starter()
+	else:
+		_set_progress(0.32, "Unpacking")
+		from_save = await _load_game()
+		if not from_save:
+			_fresh_start()
+	if not from_save:
+		_set_progress(0.45, "Planting the forest")
+		var tn := Time.get_ticks_msec()
+		await _plant_nature(rng)
+		print("PROFILE nature_ms=%d" % (Time.get_ticks_msec() - tn))
+	_set_progress(0.8, "Growing grass")
 	await _budget()
-	_keep(P4.ore(world, Vector3(6, pad_y, 5), "iron"))
-	_keep(P4.ore(world, Vector3(5, pad_y, 13), "copper"))
+	grass_mats = W4.grass_field(world, hmap_tex, N, 6000, 22.0)
+	_setup_occupancy()
+	await _budget(0.88)
+	_make_life(rng)
+	_apply_graphics()
+
+
+## Old-map coordinates (the v0.8 factory pad) moved onto the island's start pad.
+var origin := Vector2.ZERO
+
+
+func _o(x: float, y: float) -> Vector2:
+	return Vector2(x, y) + origin
+
+
+func _o3(x: float, y: float, z: float) -> Vector3:
+	return Vector3(x + origin.x, y, z + origin.y)
+
+
+## The resource nodes: fixed rocks of ore, clay and stone (drills go on them
+## once production arrives). Tapping one tells you what it is.
+func _build_nodes() -> void:
+	nodes = IL.nodes(sample)
+	for nd in nodes:
+		var p: Vector2 = nd["pos"]
+		var y := gy(p.x, p.y)
+		_keep(P4.res_node(world, Vector3(p.x - 0.5, y, p.y - 0.5), nd["type"], nd["rich"]))
+		var hs := 0.5 if nd["rich"] else 0.42
+		var ob := {"pos": p, "half": Vector2(hs, hs), "rot": 0.0, "kind": "static", "top": y, "static": true, "node": nd}
+		obstacles.append(ob)
+		nd["obstacle"] = ob
+
+
+func _node_at(screen: Vector2) -> Variant:
+	var hit := _screen_to_ground(screen)
+	var g := Vector2(hit.x, hit.z)
+	for nd in nodes:
+		if placer._point_in(g, nd["obstacle"]):
+			return nd
+	return null
+
+
+var harbour := Vector2.ZERO
+
+
+## The little harbour south of the start meadow: a pier into the sea and a boat.
+func _build_harbour() -> void:
+	harbour = IL.pier_spot(sample)
+	var pv := Node3D.new()
+	pv.position = Vector3(harbour.x + 1.0, 0.0, harbour.y)
+	pv.rotation.y = -PI / 2.0
+	world.add_child(pv)
+	_keep(P4.pier(pv, Vector3.ZERO, 6))
+	_keep(P4.boat(world, Vector3(harbour.x + 1.2, -0.02, harbour.y + 4.2)))
+	obstacles.append({"pos": harbour + Vector2(0.5, 3.0), "half": Vector2(0.5, 3.2), "rot": 0.0, "kind": "static", "top": 0.1, "static": true})
+
+
+## A fresh island: just the lighthouse hub, a supply crate and a lamp.
+func _fresh_start() -> void:
+	var hub_e := _build_placed("hub", _o(13.5, 6.5), 0.0, pad_y, false)
+	_build_placed("crate", _o(10.5, 6.5), 0.0, pad_y, false)
+	_build_placed("lamp", _o(11.0, 9.0), 0.0, pad_y, false)
+	target = Vector3(hub_e["pos"].x - 1.2, pad_y, hub_e["pos"].y + 1.2)
+	cur_target = target
+	dist = 24.0
+
+
+## The old demo factory, used by the tests (`--starter`).
+func _build_starter() -> void:
+	var hub_e := _build_placed("hub", _o(13.5, 6.5), 0.0, pad_y, false)
+	await _budget(0.34)
+	var sm_e := _build_placed("smelter", _o(9, 9), 0.0, pad_y, false)
+	var co_e := _build_placed("constructor", _o(9, 12), 0.0, pad_y, false)
+	await _budget(0.38)
+	var m1 := _build_placed("miner", _o(5.5, 9.35), 0.0, pad_y, false, {"product": "ironsand"})
+	var m2 := _build_placed("miner", _o(5.5, 12.1), 0.0, pad_y, false, {"product": "copper_ore"})
 	for p in [Vector2(10.6, 9.9), Vector2(7, 6), Vector2(15, 9), Vector2(14.6, 12.6)]:
-		_build_placed("lamp", p + Vector2(0.58, 0.5), 0.0, pad_y, false)
-		await _budget()
-	_build_placed("laundry", Vector2(10.0, 5.5), 0.0, pad_y, false)
-	_keep(P4.pier(world, Vector3(13.0, 0.0, 17.3), 5))
-	await _budget(0.5)
-	_keep(P4.boat(world, Vector3(17.6, -0.02, 16.6)))
-	_build_placed("harvester", Vector2(19.5, 14.5), 0.0, -0.02, false, {"product": "kelp"})
+		_build_placed("lamp", _o(p.x + 0.58, p.y + 0.5), 0.0, pad_y, false)
+	_build_placed("laundry", _o(10.0, 5.5), 0.0, pad_y, false)
 	# the starting conveyor lines, as real belts plugged into machine ports
 	_link_belt(m1, 0, sm_e, 0)
 	_link_belt(sm_e, 1, hub_e, 0)
 	_link_belt(m2, 0, co_e, 0)
 	_link_belt(co_e, 1, hub_e, 1)
-	await _budget(0.52)
-	_set_progress(0.55, "Planting palms")
-	var palms := 0
-	var bushes := 0
-	var rocks := 0
-	for y in range(N):
-		for x in range(N):
-			var c := Vector2i(x, y)
-			if PAD.grow(1).has_point(c):
-				continue
-			var e := elev[y * N + x]
-			var r := rng.randf()
-			if e > 0.505 and e < 0.6 and r < 0.4 and palms < 16:
-				_keep(P4.palm(world, _at(x, y), palms % 3))
-				palms += 1
-				await _budget(0.55 + palms * 0.01)
-			elif e > 0.6 and r < 0.3 and bushes < 12:
-				_keep(P4.bush(world, _at(x, y), bushes % 3))
-				bushes += 1
-				await _budget()
-			elif e > 0.55 and r < 0.38 and rocks < 6:
-				_keep(P4.rock(world, _at(x, y), rocks % 3))
-				rocks += 1
-	_keep(P4.rock(world, _at(16.5, 3.5), 1))
-	_keep(P4.bush(world, _at(15.5, 12.5), 2))
-	_set_progress(0.8, "Growing grass")
-	await _budget()
-	W4.grass(world, sample, N, {}, 3500)
-	_setup_occupancy()
-	await _budget(0.88)
-	_make_life(rng)
-	_apply_graphics()
+	target = Vector3(_o(10.4, 9.4).x, pad_y, _o(10.4, 9.4).y)
+	cur_target = target
+	await _budget(0.42)
+
+
+## Trees, palms, bushes and rocks across the island, as real (movable, choppable) objects.
+func _plant_nature(rng: RandomNumberGenerator) -> void:
+	var avoid := []
+	for nd in nodes:
+		avoid.append([nd["pos"], 1.3])
+	avoid.append([harbour + Vector2(0.5, 0.5), 2.2])
+	for e in placed:
+		avoid.append([e["pos"], (e["obstacle"]["half"] as Vector2).length() + 0.5])
+	var list := IL.nature(sample, avoid)
+	var count := {}
+	for i in range(list.size()):
+		var it: Array = list[i]
+		var p: Vector2 = it[1]
+		_build_placed(it[0], p, rng.randf() * TAU, gy(p.x, p.y), false, {"var": it[2]})
+		count[it[0]] = count.get(it[0], 0) + 1
+		await _budget(0.45 + 0.33 * i / list.size())
+	print("NATURE ", count)
+
+
+func _add_nature(key: String, p: Vector2, v: int, rng: RandomNumberGenerator) -> Dictionary:
+	return _build_placed(key, p, rng.randf() * TAU, gy(p.x, p.y), false, {"var": v})
 
 
 func _dir_of(v: Vector2i) -> int:
@@ -650,7 +746,7 @@ func _make_life(rng: RandomNumberGenerator) -> void:
 			wk.box(Vector3(0.12 * s, -0.005, 0), Vector3(0.24, 0.01, 0.07), Color("#f4f6fa"), 0, 0.004)
 			wk.commit(wp2)
 			wings2.append([wp2, s])
-		gulls.append({"g": Vector2(rng.randf_range(-6, 28), rng.randf_range(-4, 26)), "v": Vector2(rng.randf_range(0.5, 1.0), rng.randf_range(-0.3, 0.3)), "ph": rng.randf() * TAU, "y": rng.randf_range(2.4, 3.6), "node": gl, "wings": wings2})
+		gulls.append({"g": Vector2(rng.randf_range(-6, N + 4), rng.randf_range(-4, N + 2)), "v": Vector2(rng.randf_range(0.5, 1.0), rng.randf_range(-0.3, 0.3)), "ph": rng.randf() * TAU, "y": rng.randf_range(2.4, 3.6), "node": gl, "wings": wings2})
 	for i in range(3):
 		var f := _tiny(func(k: Kit): k.ball(Vector3.ZERO, 0.05, Color("#b8d8f0"), 7, Vector3(0.6, 0.6, 1.5)))
 		fish.append({"g": _random_in(rng, 0.25, 0.42), "t": rng.randf() * 6.0, "node": f})
@@ -693,8 +789,12 @@ void fragment() {
 
 
 func _random_in(rng: RandomNumberGenerator, lo: float, hi: float) -> Vector2:
+	# around the start meadow, so there's always life where you begin
+	var c := Vector2(PAD.position) + Vector2(PAD.size) * 0.5
 	for i in range(400):
-		var g := Vector2(rng.randf_range(1, N - 1), rng.randf_range(1, N - 1))
+		var g := c + Vector2(rng.randf_range(-16, 16), rng.randf_range(-16, 16))
+		if g.x < 1 or g.y < 1 or g.x > N - 1 or g.y > N - 1:
+			continue
 		var e: float = sample.call(g.x, g.y)
 		if e > lo and e < hi:
 			return g
@@ -724,6 +824,17 @@ func _process(dt: float) -> void:
 	SH.set_all("water", water)
 	SH.set_all("glow", clampf(night * 1.3, 0.0, 1.0))
 	water_node.position = Vector3(snappedf(cur_target.x, 4.0), (water - W4.BASE_E) * W4.Y_SCALE, snappedf(cur_target.z, 4.0))
+	for gm in grass_mats:
+		(gm as ShaderMaterial).set_shader_parameter("centre", Vector2(cur_target.x, cur_target.z))
+	if _save_t > 0.0:
+		_save_t -= dt
+		if _save_t <= 0.0:
+			_save_game()
+	if Engine.get_process_frames() % 3 == 0:
+		for e in placed:
+			if e["key"] == "harvester" and (placer == null or placer.editing != e):
+				var pv: Node3D = e["pivot"]
+				pv.position.y = water_y() - 0.02   # kelp rafts ride the tide
 	_animate(dt)
 	_update_life(dt)
 	_update_puffs(dt)
@@ -731,6 +842,10 @@ func _process(dt: float) -> void:
 	for th in thumbs:
 		if is_instance_valid(th):
 			th.rotate_y(dt * 0.7)
+	if _confirm_new > 0.0:
+		_confirm_new -= dt
+		if _confirm_new <= 0.0 and new_btn:
+			new_btn.text = "Start a new island"
 	if toast_t > 0.0:
 		toast_t -= dt
 		toast.modulate.a = clampf(toast_t / 0.4, 0.0, 1.0)
@@ -750,7 +865,7 @@ func _update_camera(dt: float) -> void:
 		pan_vel *= exp(-dt * 4.0)
 	target.x = clampf(target.x, 0.0, float(N))
 	target.z = clampf(target.z, 0.0, float(N))
-	dist = clampf(dist, 6.0, 42.0)
+	dist = clampf(dist, 6.0, 60.0)
 	var k := 1.0 - exp(-dt * 9.0)
 	cur_target = cur_target.lerp(target, k)
 	cur_yaw = lerp_angle(cur_yaw, yaw, k)
@@ -814,6 +929,8 @@ func _update_sky() -> void:
 
 func _animate(dt: float) -> void:
 	for a in anims:
+		if not is_instance_valid(a["node"]):
+			continue
 		var n: Node3D = a["node"]
 		match a["kind"]:
 			"spin":
@@ -887,7 +1004,7 @@ func _update_life(dt: float) -> void:
 	for g in gulls:
 		g["g"] += g["v"] * dt
 		g["ph"] += dt * 5.0
-		if g["g"].x > 32:
+		if g["g"].x > N + 8:
 			g["g"].x = -10
 		var gn: Node3D = g["node"]
 		gn.position = Vector3(g["g"].x, g["y"] + sin(g["ph"] * 0.3) * 0.2, g["g"].y)
@@ -1037,40 +1154,24 @@ func _build_ui() -> void:
 	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(ui)
 
-	# goal card (top-left)
+	# goal card (top-left): the current goal and what's in the stores
 	var goal := PanelContainer.new()
 	goal.add_theme_stylebox_override("panel", _soft(Color(1, 1, 1, 0.72), 14))
 	goal.position = Vector2(10, 12)
 	goal.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ui.add_child(goal)
-	var gv := VBoxContainer.new()
-	gv.add_theme_constant_override("separation", 3)
-	goal.add_child(gv)
-	gv.add_child(_label("Foothold", 13, Color("#2f6f6a"), true))
-	for row in [["Iron plates", 18, 30, Color("#c9d0dc")], ["Iron rods", 7, 20, Color("#b8bfcc")]]:
-		var hb := HBoxContainer.new()
-		hb.add_theme_constant_override("separation", 6)
-		var dot := Control.new()
-		dot.custom_minimum_size = Vector2(10, 10)
-		dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		var dc: Color = row[3]
-		dot.draw.connect(func(): dot.draw_circle(Vector2(5, 5), 4.5, dc))
-		hb.add_child(dot)
-		hb.add_child(_label("%s  %d/%d" % [row[0], row[1], row[2]], 11))
-		gv.add_child(hb)
-		var bar := Control.new()
-		bar.custom_minimum_size = Vector2(118, 4)
-		var frac: float = float(row[1]) / float(row[2])
-		bar.draw.connect(func():
-			bar.draw_rect(Rect2(Vector2.ZERO, bar.size), Color(0.2, 0.3, 0.35, 0.12))
-			bar.draw_rect(Rect2(Vector2.ZERO, Vector2(bar.size.x * frac, bar.size.y)), Color("#5fb8ad")))
-		gv.add_child(bar)
+	goal_card = goal
+	goal_box = VBoxContainer.new()
+	goal_box.add_theme_constant_override("separation", 3)
+	goal_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	goal.add_child(goal_box)
+	_refresh_goal()
 
 	# time + weather chips (top-right)
 	var tr := HBoxContainer.new()
 	tr.anchor_left = 1.0
 	tr.anchor_right = 1.0
-	tr.offset_left = -96
+	tr.offset_left = -142
 	tr.offset_right = -10
 	tr.offset_top = 12
 	tr.add_theme_constant_override("separation", 8)
@@ -1081,7 +1182,8 @@ func _build_ui() -> void:
 	sky_btn = _round_button(38, _icon_sky, func():
 		weather_i = (weather_i + 1) % WEATHERS.size()
 		_refresh_chips())
-	for b in [time_btn, sky_btn]:
+	menu_btn = _round_button(38, _icon_menu, _toggle_menu)
+	for b in [time_btn, sky_btn, menu_btn]:
 		var col := VBoxContainer.new()
 		col.add_theme_constant_override("separation", 1)
 		col.add_child(b)
@@ -1092,6 +1194,39 @@ func _build_ui() -> void:
 		col.add_child(cap)
 		b.set_meta("cap", cap)
 		tr.add_child(col)
+	menu_btn.get_meta("cap").text = "Menu"
+	# the little menu under the chips
+	menu_panel = PanelContainer.new()
+	menu_panel.add_theme_stylebox_override("panel", _soft(Color(1, 1, 1, 0.9), 14))
+	menu_panel.anchor_left = 1.0
+	menu_panel.anchor_right = 1.0
+	menu_panel.offset_left = -190
+	menu_panel.offset_right = -10
+	menu_panel.offset_top = 74
+	menu_panel.visible = false
+	ui.add_child(menu_panel)
+	var mv := VBoxContainer.new()
+	mv.add_theme_constant_override("separation", 6)
+	menu_panel.add_child(mv)
+	mv.add_child(_label("Tidewater " + str(ProjectSettings.get_setting("application/config/version", "")), 11, Color("#5a7478")))
+	new_btn = Button.new()
+	new_btn.text = "Start a new island"
+	new_btn.focus_mode = Control.FOCUS_NONE
+	new_btn.add_theme_font_override("font", font_b)
+	new_btn.add_theme_font_size_override("font_size", 12)
+	for k in ["font_color", "font_pressed_color", "font_hover_color"]:
+		new_btn.add_theme_color_override(k, Color("#b0564e"))
+	for st in ["normal", "hover", "pressed"]:
+		new_btn.add_theme_stylebox_override(st, _soft(Color("#fbf0ec"), 12, 2))
+	new_btn.custom_minimum_size = Vector2(160, 38)
+	new_btn.pressed.connect(func():
+		if _confirm_new > 0.0:
+			_new_island()
+		else:
+			_confirm_new = 3.0
+			new_btn.text = "Tap again to start over")
+	mv.add_child(new_btn)
+	mv.add_child(_label("Your island saves by itself", 10, Color("#5a7478")))
 
 	# perspective slider (lower right, above the dock)
 	var sc := VBoxContainer.new()
@@ -1423,6 +1558,131 @@ func _icon_eye(ci: Control, c: Vector2, top: bool) -> void:
 		ci.draw_rect(Rect2(c + Vector2(-2, -5), Vector2(4, 4)), col)
 
 
+# --- goals and stores -----------------------------------------------------------
+const GOALS := [
+	{"name": "Clear some land", "need": {"wood": 10, "stone": 6}},
+	{"name": "Stock the stores", "need": {"wood": 25, "stone": 15, "fiber": 8}},
+]
+var goal_i := 0
+var goal_card: Control
+var goal_box: VBoxContainer
+
+
+func _goal_met(g: Dictionary) -> bool:
+	for it in g["need"]:
+		if int(inv.get(it, 0)) < int(g["need"][it]):
+			return false
+	return true
+
+
+func _refresh_goal() -> void:
+	if goal_box == null:
+		return
+	while goal_i < GOALS.size() and _goal_met(GOALS[goal_i]):
+		goal_i += 1
+		if loaded:
+			_toast("Goal done: %s!" % GOALS[goal_i - 1]["name"])
+	for c in goal_box.get_children():
+		goal_box.remove_child(c)
+		c.queue_free()
+	if goal_i >= GOALS.size():
+		goal_box.add_child(_label("Stores stocked", 13, Color("#2f6f6a"), true))
+		goal_box.add_child(_label("Building costs come with production", 10, Color("#5a7478")))
+	else:
+		var g: Dictionary = GOALS[goal_i]
+		goal_box.add_child(_label(g["name"], 13, Color("#2f6f6a"), true))
+		for it in g["need"]:
+			var have := mini(int(inv.get(it, 0)), int(g["need"][it]))
+			var need := int(g["need"][it])
+			var hb := HBoxContainer.new()
+			hb.add_theme_constant_override("separation", 5)
+			hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			hb.add_child(_item_icon(it, 12))
+			hb.add_child(_label("%s  %d/%d" % [ITEMS[it][0], have, need], 11))
+			goal_box.add_child(hb)
+			var bar := Control.new()
+			bar.custom_minimum_size = Vector2(118, 4)
+			bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var frac := float(have) / float(need)
+			bar.draw.connect(func():
+				bar.draw_rect(Rect2(Vector2.ZERO, bar.size), Color(0.2, 0.3, 0.35, 0.12))
+				bar.draw_rect(Rect2(Vector2.ZERO, Vector2(bar.size.x * frac, bar.size.y)), Color("#5fb8ad")))
+			goal_box.add_child(bar)
+	# the stores: everything gathered so far
+	var any := false
+	for it in ITEMS:
+		if int(inv.get(it, 0)) > 0:
+			any = true
+	if any:
+		var sep := Control.new()
+		sep.custom_minimum_size = Vector2(118, 3)
+		sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		goal_box.add_child(sep)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		for it in ITEMS:
+			var n := int(inv.get(it, 0))
+			if n <= 0:
+				continue
+			row.add_child(_item_icon(it, 13))
+			var l := _label(str(n), 11, Color("#3d4a52"), true)
+			l.custom_minimum_size = Vector2(18, 0)
+			row.add_child(l)
+		goal_box.add_child(row)
+	goal_card.reset_size()
+
+
+func _draw_item(c: Control, item: String, s: float) -> void:
+	var col: Color = ITEMS[item][1]
+	var m := Vector2(s, s) * 0.5
+	var r := s * 0.45
+	if item == "wood":
+		c.draw_circle(m, r, col.darkened(0.15))
+		c.draw_circle(m, r * 0.72, Color("#e2b98a"))
+		c.draw_arc(m, r * 0.42, 0.0, TAU, 14, col, maxf(1.0, r * 0.14), true)
+		c.draw_circle(m, r * 0.12, col)
+	elif item == "stone":
+		c.draw_circle(m + Vector2(-r * 0.25, r * 0.15), r * 0.7, col.darkened(0.1))
+		c.draw_circle(m + Vector2(r * 0.3, -r * 0.1), r * 0.62, col.lightened(0.12))
+	elif item == "fiber":
+		var pts := PackedVector2Array()
+		for i in range(12):
+			var a := i * TAU / 12.0
+			pts.append(m + Vector2(cos(a) * r * 0.55, sin(a) * r).rotated(0.6))
+		c.draw_colored_polygon(pts, col)
+		c.draw_line(m + Vector2(-r * 0.5, r * 0.7), m + Vector2(r * 0.45, -r * 0.65), col.darkened(0.3), maxf(1.0, r * 0.12), true)
+	else:
+		c.draw_circle(m, r, col)
+
+
+## Little drawn icons for stored items.
+func _item_icon(item: String, s: float) -> Control:
+	var c := Control.new()
+	c.custom_minimum_size = Vector2(s, s)
+	c.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	c.draw.connect(_draw_item.bind(c, item, s))
+	return c
+
+
+var menu_btn: Button
+var menu_panel: Control
+var new_btn: Button
+var _confirm_new := 0.0
+
+
+func _toggle_menu() -> void:
+	menu_panel.visible = not menu_panel.visible
+	_confirm_new = 0.0
+	new_btn.text = "Start a new island"
+
+
+func _icon_menu(ci: Control, c: Vector2, r: float) -> void:
+	for i in range(3):
+		ci.draw_circle(c + Vector2((i - 1) * r * 0.62, 0), r * 0.2, INK)
+
+
 func _refresh_chips() -> void:
 	time_btn.get_meta("cap").text = TIMES[time_i][0]
 	sky_btn.get_meta("cap").text = WEATHERS[weather_i]
@@ -1435,7 +1695,7 @@ const CATALOG := {
 	"process": [["smelter", "Stone Kiln", 10], ["constructor", "Press Works", 20]],
 	"logistics": [["belt", "Conveyor", 1], ["foundation", "Foundation", 2], ["foundation2", "Big Foundation", 6], ["lamp", "Lamp Post", 2]],
 	"power": [["", "Tide Mill", 0], ["", "Steam Pipe", 0]],
-	"decor": [["palm", "Palm", 0], ["bush", "Flower Bush", 0], ["rock", "Boulder", 0], ["laundry", "Washing Line", 1]],
+	"decor": [["tree", "Tree", 0], ["palm", "Palm", 0], ["bush", "Flower Bush", 0], ["rock", "Boulder", 0], ["laundry", "Washing Line", 1]],
 }
 
 
@@ -1484,7 +1744,9 @@ func _close_drawer() -> void:
 	drawer_tween.chain().tween_callback(func(): drawer.visible = false)
 
 
-func _build_prop(key: String, parent: Node3D) -> Dictionary:
+func _build_prop(key: String, parent: Node3D, v: int = -1) -> Dictionary:
+	if v < 0:
+		v = randi() % 3
 	match key:
 		"miner": return P4.miner(parent, Vector3.ZERO)
 		"harvester": return P4.harvester(parent, Vector3.ZERO)
@@ -1492,22 +1754,66 @@ func _build_prop(key: String, parent: Node3D) -> Dictionary:
 		"constructor": return P4.constructor(parent, Vector3.ZERO)
 		"lamp": return P4.lamp(parent, Vector3.ZERO)
 		"laundry": return P4.laundry(parent, Vector3.ZERO)
-		"palm": return P4.palm(parent, Vector3.ZERO, randi() % 3)
-		"bush": return P4.bush(parent, Vector3.ZERO, randi() % 3)
-		"rock": return P4.rock(parent, Vector3.ZERO, randi() % 3)
+		"palm": return P4.palm(parent, Vector3.ZERO, v)
+		"tree": return P4.tree(parent, Vector3.ZERO, v)
+		"bush": return P4.bush(parent, Vector3.ZERO, v)
+		"rock": return P4.rock(parent, Vector3.ZERO, v)
 		"hub": return P4.hub(parent, Vector3.ZERO)
+		"crate": return P4.supply(parent, Vector3.ZERO)
 		"foundation": return P4.foundation(parent, Vector3.ZERO, 1)
 		"foundation2": return P4.foundation(parent, Vector3.ZERO, 2)
 	return {}
 
 
 ## The building plus its conveyor hoods (used for real objects, ghosts and previews).
-func _build_prop_full(key: String, parent: Node3D) -> Dictionary:
-	var rec := _build_prop(key, parent)
+func _build_prop_full(key: String, parent: Node3D, v: int = -1) -> Dictionary:
+	var rec := _build_prop(key, parent, v)
 	if PL.PORTS.has(key):
 		var f: Array = PL.FOOT[key]
 		parent.set_meta("hoods", P4.port_hoods(parent, PL.PORTS[key], f[1]))
 	return rec
+
+
+## Trees, bushes and rocks share one baked mesh per kind and variant: each
+## copy is just new nodes pointing at the same meshes (cheap to boot and draw).
+var _protos := {}
+var _proto_root: Node3D
+
+
+func _nature_copy(key: String, v: int, parent: Node3D) -> Dictionary:
+	var ck := "%s:%d" % [key, v]
+	if not _protos.has(ck):
+		if _proto_root == null:
+			_proto_root = Node3D.new()
+			_proto_root.visible = false   # templates live in the tree (so they free cleanly) but never draw
+			add_child(_proto_root)
+		var holder := Node3D.new()
+		_proto_root.add_child(holder)
+		var rec := _build_prop(key, holder, v)
+		var paths := []
+		for a in rec["anim"]:
+			paths.append([_index_path(rec["node"], a["node"]), a])
+		_protos[ck] = [rec["node"], paths, holder]
+	var pr: Array = _protos[ck]
+	var root: Node3D = (pr[0] as Node3D).duplicate()
+	parent.add_child(root)
+	var out := {"node": root, "anim": [], "lights": [], "smoke": [], "steam": []}
+	for pa in pr[1]:
+		var a2: Dictionary = (pa[1] as Dictionary).duplicate()
+		var nd: Node = root
+		for i in pa[0]:
+			nd = nd.get_child(i)
+		a2["node"] = nd
+		out["anim"].append(a2)
+	return out
+
+
+func _index_path(root: Node, n: Node) -> Array:
+	var path := []
+	while n != root and n != null:
+		path.push_front(n.get_index())
+		n = n.get_parent()
+	return path
 
 
 func _size_of(key: String) -> int:
@@ -1612,9 +1918,6 @@ func set_ground_grid(on: bool, step: float, centre: Vector2) -> void:
 
 
 func _register_static() -> void:
-	# Only true decorations stay fixed now (the ore piles).
-	for r in [[Vector2(6.5, 5.5), Vector2(0.4, 0.4)], [Vector2(5.5, 13.5), Vector2(0.4, 0.4)]]:
-		obstacles.append({"pos": r[0], "half": r[1], "rot": 0.0, "kind": "static", "top": pad_y, "static": true})
 	_refresh_occupancy()
 
 
@@ -1630,21 +1933,24 @@ func _build_placed(key: String, pos: Vector2, rot: float, y: float, pop: bool, e
 	var inner := Node3D.new()
 	inner.position = -Vector3(f[1].x, 0, f[1].y)
 	pivot.add_child(inner)
-	var rec := _build_prop_full(key, inner)
+	var nat: bool = key in PL.NATURE
+	var v: int = int(extra.get("var", randi() % 3))
+	var rec := _nature_copy(key, v, inner) if nat else _build_prop_full(key, inner, v)
 	if not rec.is_empty():
 		_keep_local(rec)
 	var is_found := key.begins_with("foundation")
-	var entry := {"inner": inner, "id": _next_id, "key": key, "pos": pos, "rot": rot, "y": y, "pivot": pivot,
-		"product": extra.get("product", _default_product(key))}
-	_next_id += 1
-	var ob := {"pos": pos, "half": f[0] * 0.5, "rot": rot, "kind": "foundation" if is_found else "building",
+	var entry := {"inner": inner, "id": int(extra.get("id", _next_id)), "key": key, "pos": pos, "rot": rot, "y": y, "pivot": pivot,
+		"product": extra.get("product", _default_product(key)), "var": v}
+	_next_id = maxi(_next_id, entry["id"]) + 1
+	var kind := "foundation" if is_found else ("nature" if nat else "building")
+	var ob := {"pos": pos, "half": f[0] * 0.5, "rot": rot, "kind": kind,
 		"top": y + P4.FOUND_TOP, "rec": entry}
 	entry["obstacle"] = ob
 	obstacles.append(ob)
 	placed.append(entry)
 	if pop:
 		_pop(pivot, maxf(f[0].x, f[0].y))
-	if occ_img:
+	if occ_img and not nat:
 		_refresh_occupancy()
 	return entry
 
@@ -1693,6 +1999,7 @@ func _remove_placed(entry: Dictionary, puff: bool) -> void:
 		if bl["lb"] != null and bl["lb"]["id"] == entry["id"]:
 			bl["lb"] = null
 	var pv: Node3D = entry["pivot"]
+	_forget_anims(pv)
 	if puff:
 		_dust(pv.position, 0.6)
 		var tw := create_tween()
@@ -1701,6 +2008,260 @@ func _remove_placed(entry: Dictionary, puff: bool) -> void:
 	else:
 		pv.queue_free()
 	_refresh_occupancy()
+
+
+## Stop animating nodes under a pivot that is about to be freed.
+func _forget_anims(pv: Node3D) -> void:
+	anims = anims.filter(func(a): return is_instance_valid(a["node"]) and a["node"] != pv and not pv.is_ancestor_of(a["node"]))
+
+
+# --- nature: chop for resources ------------------------------------------------
+const ITEMS := {
+	"wood": ["Wood", Color("#b07a4a")],
+	"stone": ["Stone", Color("#a3a0b2")],
+	"fiber": ["Fiber", Color("#76b852")],
+}
+const PLURAL := {"palm": "palms", "tree": "trees", "bush": "bushes", "rock": "rocks"}
+var inv := {}
+
+
+func _nature_yield(e: Dictionary) -> Dictionary:
+	var v: int = e.get("var", 0)
+	match e["key"]:
+		"palm": return {"wood": 2, "fiber": 1}
+		"tree": return {"wood": [3, 4, 3][v]}
+		"bush": return {"fiber": 2}
+		"rock": return {"stone": [3, 2, 4][v]}
+	return {}
+
+
+func _yield_text(gain: Dictionary) -> String:
+	var parts := []
+	for it in gain:
+		parts.append("+%d %s" % [gain[it], ITEMS[it][0]])
+	return ", ".join(parts)
+
+
+func _clear_summary(list: Array) -> String:
+	var counts := {}
+	var total := {}
+	for e in list:
+		counts[e["key"]] = counts.get(e["key"], 0) + 1
+		var g := _nature_yield(e)
+		for it in g:
+			total[it] = total.get(it, 0) + g[it]
+	var parts := []
+	for k in counts:
+		parts.append("%d %s" % [counts[k], k if counts[k] == 1 else PLURAL[k]])
+	return "%s (%s)" % [", ".join(parts), _yield_text(total)]
+
+
+func _add_inv(item: String, n: int) -> void:
+	inv[item] = int(inv.get(item, 0)) + n
+	_refresh_goal()
+
+
+## Chop / dig up a tree, bush or rock: it topples or crumbles and its wood,
+## fiber or stone goes into the stores.
+func _clear_nature(e: Dictionary, anim: bool = true) -> void:
+	if not placed.has(e):
+		return
+	var gain := _nature_yield(e)
+	obstacles.erase(e["obstacle"])
+	placed.erase(e)
+	var pv: Node3D = e["pivot"]
+	_forget_anims(pv)
+	for it in gain:
+		_add_inv(it, gain[it])
+	var tall: bool = e["key"] in ["palm", "tree"]
+	_float_text(pv.position + Vector3(0, 1.1 if tall else 0.55, 0), _yield_text(gain))
+	if not anim:
+		pv.queue_free()
+		return
+	if tall:
+		var fall := Vector2.from_angle(randf() * TAU)
+		var axis := Vector3(fall.y, 0, -fall.x)
+		var b0 := pv.basis
+		var tw := create_tween()
+		tw.tween_method(func(a: float): pv.basis = Basis(axis, a) * b0, 0.0, 1.5, 0.55).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		tw.tween_callback(func(): _dust(pv.position + Vector3(-fall.x, 0, -fall.y) * 0.6, 0.5))
+		tw.tween_property(pv, "scale", Vector3(0.02, 0.02, 0.02), 0.3).set_delay(0.15)
+		tw.tween_callback(pv.queue_free)
+	else:
+		_dust(pv.position, 0.3)
+		var tw2 := create_tween()
+		tw2.tween_property(pv, "scale", Vector3(1.25, 0.05, 1.25), 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+		tw2.tween_callback(pv.queue_free)
+
+
+func _clear_many(list: Array) -> void:
+	for e in list:
+		_clear_nature(e)
+
+
+func _float_text(at: Vector3, txt: String) -> void:
+	var l := Label3D.new()
+	l.text = txt
+	l.font = font_b
+	l.font_size = 44
+	l.pixel_size = 0.004
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.no_depth_test = true
+	l.modulate = Color("#3f6b45")
+	l.outline_size = 12
+	l.outline_modulate = Color(1, 1, 1, 0.95)
+	l.position = at
+	world.add_child(l)
+	var tw := create_tween().set_parallel(true)
+	tw.tween_property(l, "position", at + Vector3(0, 0.8, 0), 1.4).set_ease(Tween.EASE_OUT)
+	tw.tween_property(l, "modulate:a", 0.0, 0.6).set_delay(0.8)
+	tw.chain().tween_callback(l.queue_free)
+
+
+## Something on the island changed: save a moment later (bursts of edits save once).
+func _changed() -> void:
+	if loaded and not no_save:
+		_save_t = 1.2
+
+
+# --- saving -------------------------------------------------------------------
+## The island itself is the same every time (it comes from a fixed seed), so a
+## save holds what the player changed: every placed thing (nature included),
+## every belt, the stores, the goal and the view. A save from another map or
+## save version is ignored (fresh start), never a crash.
+const SAVE_VERSION := 1
+var save_path := "user://island.json"
+var save_note := ""
+var starter := false
+var no_save := false
+var _save_t := -1.0
+
+
+func _v2a(v: Vector2) -> Array:
+	return [snappedf(v.x, 0.0001), snappedf(v.y, 0.0001)]
+
+
+func _a2v(a) -> Vector2:
+	if a is Array and a.size() == 2:
+		return Vector2(float(a[0]), float(a[1]))
+	return Vector2.ZERO
+
+
+func _link_a(l) -> Variant:
+	return null if l == null else [int(l["id"]), int(l["port"])]
+
+
+func _a_link(a) -> Variant:
+	return {"id": int(a[0]), "port": int(a[1])} if a is Array and a.size() == 2 else null
+
+
+func _save_game() -> void:
+	if no_save or not loaded:
+		return
+	_save_t = -1.0
+	var d := {"save": SAVE_VERSION, "map": IL.MAP_VERSION, "next_id": _next_id, "next_belt": _next_belt_id,
+		"inv": inv, "goal": goal_i, "cam": [target.x, target.z, yaw, dist, view], "time": time_i, "sky": weather_i,
+		"placed": [], "belts": []}
+	for e in placed:
+		d["placed"].append({"id": e["id"], "k": e["key"], "p": _v2a(e["pos"]), "r": snappedf(e["rot"], 0.0001),
+			"y": snappedf(e["y"], 0.0001), "pr": e["product"], "v": e.get("var", 0)})
+	for bl in belts:
+		d["belts"].append({"id": bl["id"], "a": _v2a(bl["a"]), "da": _v2a(bl["da"]), "ya": bl["ya"], "la": _link_a(bl["la"]),
+			"b": _v2a(bl["b"]), "db": _v2a(bl["db"]), "yb": bl["yb"], "lb": _link_a(bl["lb"]), "from": bl.get("from", -1),
+			"carry": bl.get("carry", ""), "sq": bl.get("square", true)})
+	var tmp := save_path + ".tmp"
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify(d))
+	f.close()
+	DirAccess.rename_absolute(tmp, save_path)
+
+
+## Rebuild the island from the save. False (and nothing built) if there's no
+## usable save.
+func _load_game() -> bool:
+	if no_save or not FileAccess.file_exists(save_path):
+		return false
+	# a load that never finished last time (a crash): set that save aside
+	var lf := save_path + ".loading"
+	if FileAccess.file_exists(lf):
+		DirAccess.remove_absolute(lf)
+		DirAccess.rename_absolute(save_path, save_path + ".bak")
+		save_note = "Last time the island didn't finish loading, so this one is fresh (the old save is kept aside)."
+		return false
+	var mark := FileAccess.open(lf, FileAccess.WRITE)
+	if mark:
+		mark.store_string("loading")
+		mark.close()
+	var ok := await _load_game_inner()
+	DirAccess.remove_absolute(lf)
+	return ok
+
+
+func _load_game_inner() -> bool:
+	var d = JSON.parse_string(FileAccess.get_file_as_string(save_path))
+	if typeof(d) != TYPE_DICTIONARY or int(d.get("save", 0)) != SAVE_VERSION or int(d.get("map", 0)) != IL.MAP_VERSION:
+		save_note = "This version has a new island, so you start fresh."
+		return false
+	if typeof(d.get("placed")) != TYPE_ARRAY or typeof(d.get("belts")) != TYPE_ARRAY:
+		return false
+	var n := 0
+	for pe in d["placed"]:
+		if typeof(pe) != TYPE_DICTIONARY or not PL.FOOT.has(str(pe.get("k", ""))):
+			continue
+		_build_placed(str(pe["k"]), _a2v(pe.get("p")), float(pe.get("r", 0.0)), float(pe.get("y", pad_y)), false,
+			{"id": int(pe.get("id", 0)), "product": str(pe.get("pr", "")), "var": int(pe.get("v", 0))})
+		n += 1
+		if n % 8 == 0:
+			await _budget(0.32 + 0.4 * n / maxf(1.0, d["placed"].size()))
+	for be in d["belts"]:
+		if typeof(be) != TYPE_DICTIONARY:
+			continue
+		var la = _a_link(be.get("la"))
+		var lb = _a_link(be.get("lb"))
+		if la != null and _entry_by_id(la["id"]) == null:
+			la = null
+		if lb != null and _entry_by_id(lb["id"]) == null:
+			lb = null
+		var a := _a2v(be.get("a"))
+		var b := _a2v(be.get("b"))
+		var da := _a2v(be.get("da"))
+		var db := _a2v(be.get("db"))
+		if da.length() < 0.1 or db.length() < 0.1 or a.distance_to(b) < 0.1:
+			continue
+		var sq: bool = be.get("sq", true)
+		var r := BeltSys.route(self, a, da, float(be.get("ya", pad_y)), b, db, float(be.get("yb", pad_y)), sq, true)
+		var bl := _build_belt(a, da, float(be.get("ya", pad_y)), la, b, db, float(be.get("yb", pad_y)), lb, r["pts"], str(be.get("carry", "")), sq)
+		bl["id"] = int(be.get("id", bl["id"]))
+		bl["from"] = int(be.get("from", -1))
+		_next_belt_id = maxi(_next_belt_id, bl["id"] + 1)
+	_next_id = maxi(_next_id, int(d.get("next_id", 1)))
+	_next_belt_id = maxi(_next_belt_id, int(d.get("next_belt", 1)))
+	if typeof(d.get("inv")) == TYPE_DICTIONARY:
+		for it in d["inv"]:
+			if ITEMS.has(it):
+				inv[it] = int(d["inv"][it])
+	goal_i = clampi(int(d.get("goal", 0)), 0, GOALS.size())
+	var cm = d.get("cam")
+	if cm is Array and cm.size() == 5:
+		target = Vector3(float(cm[0]), pad_y, float(cm[1]))
+		cur_target = target
+		yaw = float(cm[2])
+		dist = float(cm[3])
+		view = clampf(float(cm[4]), 0.0, 1.0)
+	time_i = clampi(int(d.get("time", 0)), 0, TIMES.size() - 1)
+	weather_i = clampi(int(d.get("sky", 0)), 0, WEATHERS.size() - 1)
+	return true
+
+
+## Throw the island away and start a new one.
+func _new_island() -> void:
+	_save_t = -1.0
+	no_save = true
+	if FileAccess.file_exists(save_path):
+		DirAccess.remove_absolute(save_path)
+	get_tree().reload_current_scene()
 
 
 func _entry_by_id(id: int) -> Variant:
@@ -1880,6 +2441,8 @@ func _refresh_occupancy() -> void:
 	occ_img.fill(Color.BLACK)
 	var px := 1.0 / OCC_RES
 	for o in obstacles:
+		if o["kind"] == "nature":
+			continue   # grass grows right up to trees and rocks
 		var h: Vector2 = o["half"] + Vector2(0.04, 0.04)
 		var r: float = o["rot"]
 		var ext := absf(h.x * cos(r)) + absf(h.y * sin(r))
@@ -2062,6 +2625,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 					tool.touch_up(ev.position)
 			elif tap and drawer_open != "":
 				_close_drawer()
+			elif tap and menu_panel != null and menu_panel.visible:
+				menu_panel.visible = false
 			elif tap:
 				var e = _placed_at(ev.position)
 				if e != null:
@@ -2072,8 +2637,13 @@ func _unhandled_input(ev: InputEvent) -> void:
 					var bl = _belt_at(ev.position)
 					if bl != null:
 						_select_belt(bl)
-					elif selected_belt != null:
-						_close_belt_bar()
+					else:
+						if selected_belt != null:
+							_close_belt_bar()
+						var nd = _node_at(ev.position)
+						if nd != null:
+							var nm: String = IL.NODE_NAMES[nd["type"]]
+							_toast(("Rich " + nm.to_lower() if nd["rich"] else nm) + " - drills will go here")
 	elif ev is InputEventScreenDrag:
 		var prev: Vector2 = touches.get(ev.index, ev.position)
 		touches[ev.index] = ev.position
@@ -2124,6 +2694,7 @@ func _build_belt_bar() -> void:
 	belt_bar.add_child(_round_button(48, placer._ic_trash, func():
 		if selected_belt != null:
 			_remove_belt(selected_belt)
+			_changed()
 		_close_belt_bar()))
 	belt_bar.add_child(_round_button(48, placer._ic_x, _close_belt_bar))
 
@@ -2224,10 +2795,10 @@ func _gesture_test() -> void:
 func _find_free(size: Vector2) -> Vector2:
 	for j in range(4, 20):
 		for i in range(4, 20):
-			var p := Vector2(i + size.x * 0.5, j + size.y * 0.5)
+			var p := _o(i + size.x * 0.5, j + size.y * 0.5)
 			placer.raw = p
 			placer._update()
-			if placer.valid and placer.pos.distance_to(p) < 0.01:
+			if placer.state == placer.OK and placer.pos.distance_to(p) < 0.01:
 				return p
 	return Vector2(-1, -1)
 
@@ -2262,7 +2833,7 @@ func _place_test() -> void:
 	placer.confirm()
 	# 4) blocked over the lighthouse
 	_start_placing("smelter")
-	placer.raw = Vector2(13.5, 6.5)
+	placer.raw = _o(13.5, 6.5)
 	placer._update()
 	res["blocked_on_hub"] = not placer.valid
 	placer.cancel()
@@ -2271,7 +2842,7 @@ func _place_test() -> void:
 	var open_spot := Vector2(-1, -1)
 	for j in range(2, 22):
 		for i in range(2, 22):
-			var q := Vector2(i + 0.37, j + 0.11)
+			var q := _o(i + 0.37, j + 0.11)
 			var clear := true
 			for o in obstacles:
 				if (o["pos"] as Vector2).distance_to(q) < 2.2:
@@ -2303,7 +2874,7 @@ func _place_test() -> void:
 	placer.cancel()
 	# 7) deep inside another building is red
 	_start_placing("lamp")
-	placer.raw = Vector2(13.5, 6.5)
+	placer.raw = _o(13.5, 6.5)
 	placer._update()
 	res["inside_building_red"] = placer.state == placer.BLOCKED
 	placer.cancel()
@@ -2348,6 +2919,30 @@ func _place_test() -> void:
 	if placer.editing != null:
 		placer.remove_selected()
 	res["removed"] = placed.size() == base + 2   # foundation 1 + lamp remain
+	# 11) the tide: ground that's dry now but floods at high tide refuses buildings,
+	# and kelp rafts need water that stays deep at low tide
+	var flat := Vector2(-1, -1)
+	var shoal := Vector2(-1, -1)
+	for j in range(2, N - 2):
+		for i in range(2, N - 2):
+			var q2 := Vector2(i + 0.5, j + 0.5)
+			var e2: float = sample.call(q2.x, q2.y)
+			if e2 > 0.465 and e2 < 0.485 and flat.x < 0:
+				flat = q2
+			if e2 > IL.LOW_WATER + 0.003 and e2 < 0.455 and shoal.x < 0:
+				shoal = q2
+	placer.snap_i = 1
+	_start_placing("lamp")
+	placer.raw = flat
+	placer._update()
+	res["tidal_flat_refused"] = flat.x > 0 and placer.state == placer.BLOCKED
+	placer.cancel()
+	_start_placing("harvester")
+	placer.raw = shoal
+	placer._update()
+	res["shallows_refuse_raft"] = shoal.x > 0 and placer.state == placer.BLOCKED
+	placer.cancel()
+	placer.snap_i = 0
 	var ok := true
 	for k in res:
 		ok = ok and res[k]
@@ -2362,12 +2957,12 @@ func _build_shot() -> void:
 	for j in range(4, 18):
 		for i in range(4, 18):
 			var ok := true
-			for q in [Vector2(i, j), Vector2(i + 2, j)]:
+			for q in [_o(i, j), _o(i + 2, j)]:
 				placer.raw = q + Vector2(1, 1)
 				placer._update()
 				ok = ok and placer.valid and placer.pos.distance_to(q + Vector2(1, 1)) < 0.01
 			if ok and spot.x < 0:
-				spot = Vector2(i + 2, j + 1)
+				spot = _o(i + 2, j + 1)
 	placer.cancel()
 	_build_placed("foundation2", spot + Vector2(-1, 0), 0.0, gy(spot.x, spot.y), false)
 	_build_placed("foundation2", spot + Vector2(1, 0), 0.0, gy(spot.x, spot.y), false)
@@ -2401,9 +2996,9 @@ func _belt_test() -> void:
 		if e["key"] == "smelter":
 			sm = e
 	# 1) ports land exactly where the old conveyor ends were
-	res["smelter_out_port"] = (ports_of(sm)[1]["pos"] as Vector2).distance_to(Vector2(10, 9.25)) < 0.001
+	res["smelter_out_port"] = (ports_of(sm)[1]["pos"] as Vector2).distance_to(_o(10, 9.25)) < 0.001
 	res["four_start_belts"] = belts.size() == 4
-	res["belt1_ends"] = (belts[0]["a"] as Vector2).distance_to(Vector2(6, 9.15)) < 0.001 and (belts[0]["b"] as Vector2).distance_to(Vector2(8, 9.15)) < 0.001
+	res["belt1_ends"] = (belts[0]["a"] as Vector2).distance_to(_o(6, 9.15)) < 0.001 and (belts[0]["b"] as Vector2).distance_to(_o(8, 9.15)) < 0.001
 	# all starting belts are right-angled and buildable
 	var all_square := true
 	for bl in belts:
@@ -2416,16 +3011,16 @@ func _belt_test() -> void:
 	res["hoods_on_ports"] = _hoods_match(sm)
 	res["items_on_belt"] = belts[0]["items"].size() > 0
 	# 2) move the smelter through the real tap path; belts follow its ports
-	await _tap_world(Vector3(9, pad_y + 0.3, 9))
+	await _tap_world(_o3(9, pad_y + 0.3, 9))
 	res["tap_selects_smelter"] = placer.active and placer.editing == sm
 	res["own_belts_not_yellow"] = placer.state == placer.OK
-	placer.raw = Vector2(9, 7)
+	placer.raw = _o(9, 7)
 	placer._update()
 	res["new_spot_ok"] = placer.state != placer.BLOCKED
 	var want: Vector2 = placer.pos   # where the placer (grid + magnet) put it
 	placer.confirm()
 	print("moved smelter to ", sm["pos"], " (asked for (9, 7))")
-	res["same_object_moved"] = placed.has(sm) and (sm["pos"] as Vector2).distance_to(want) < 0.001 and (sm["pos"] as Vector2).distance_to(Vector2(9, 9)) > 1.5
+	res["same_object_moved"] = placed.has(sm) and (sm["pos"] as Vector2).distance_to(want) < 0.001 and (sm["pos"] as Vector2).distance_to(_o(9, 9)) > 1.5
 	var pin: Vector2 = ports_of(sm)[0]["pos"]
 	var pout: Vector2 = ports_of(sm)[1]["pos"]
 	var into_ok := false
@@ -2453,13 +3048,13 @@ func _belt_test() -> void:
 	_move_placed(sm, sm["pos"], 0.0, sm["y"])
 	# 3) the old spot is free again (and grass grows back there)
 	_start_placing("smelter")
-	placer.raw = Vector2(9, 9)
+	placer.raw = _o(9, 9)
 	placer._update()
 	res["old_spot_not_blocked"] = placer.state != placer.BLOCKED
 	print("old spot state=", placer.state)
 	placer.cancel()
-	res["grass_back_old"] = occ_img.get_pixel(9 * OCC_RES, int(9.6 * OCC_RES)).r < 0.5
-	res["no_grass_new"] = occ_img.get_pixel(9 * OCC_RES, 7 * OCC_RES).r > 0.5
+	res["grass_back_old"] = occ_img.get_pixel(int(_o(9, 9).x * OCC_RES), int(_o(9, 9.6).y * OCC_RES)).r < 0.5
+	res["no_grass_new"] = occ_img.get_pixel(int(_o(9, 7).x * OCC_RES), int(_o(9, 7).y * OCC_RES)).r > 0.5
 	# 4) the conveyor tool: rings only on ports a new belt can use
 	_start_belt()
 	var free_ports := 0
@@ -2544,7 +3139,7 @@ func _belt_test() -> void:
 	# with a preview waiting, a drag that starts on a free port draws a new belt from there
 	for i in range(40):
 		await get_tree().process_frame
-	belt_tool.draw_between(Vector2(14.0, 11.0), Vector2(15.5, 11.0))
+	belt_tool.draw_between(_o(14.0, 11.0), _o(15.5, 11.0))
 	var s_o3 := cam.unproject_position(Vector3(p_out2["pos"].x, p_out2["y"], p_out2["pos"].y))
 	await _touch_ev(0, s_o3, true)
 	await _drag_ev([[0, s_o3, s_o3 + Vector2(60, 0)]])
@@ -2561,7 +3156,7 @@ func _belt_test() -> void:
 	res["drag_from_input"] = belt_tool.phase == "edit" and belt_tool.b_link != null and belt_tool.b_link["id"] == hub_e["id"] and belt_tool.a.distance_to(hp["pos"] + Vector2(0, -2.0)) < 0.2
 	belt_tool._discard()
 	# 6) a free belt to a diagonal target: an L (first and last legs on the grid, 90 degrees apart)
-	belt_tool.draw_between(Vector2(14.0, 11.0), Vector2(15.5, 12.5))
+	belt_tool.draw_between(_o(14.0, 11.0), _o(15.5, 12.5))
 	var tp: Array = belt_tool.pts
 	var f0 := Vector2(tp[1].x - tp[0].x, tp[1].z - tp[0].z).normalized()
 	var f1 := Vector2(tp[tp.size() - 1].x - tp[tp.size() - 2].x, tp[tp.size() - 1].z - tp[tp.size() - 2].z).normalized()
@@ -2571,7 +3166,7 @@ func _belt_test() -> void:
 	belt_tool.flip_corner()
 	var tq: Array = belt_tool.pts
 	var g0 := Vector2(tq[1].x - tq[0].x, tq[1].z - tq[0].z).normalized()
-	res["flip_changes_corner"] = belt_tool.options.size() >= 2 and absf(g0.dot(f0)) < 0.02 and belt_tool.state != 2
+	res["flip_changes_corner"] = belt_tool.options.size() == 2 and absf(g0.dot(f0)) < 0.02 and belt_tool.state != 2
 	# tapping the belt itself flips it back
 	var mid_pt: Vector3 = tq[tq.size() / 2]
 	var s_mid := cam.unproject_position(mid_pt + Vector3(0, 0.1, 0))
@@ -2588,7 +3183,7 @@ func _belt_test() -> void:
 	# free starts work in every direction and leave toward the end
 	var dirs_ok := true
 	for d in [Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1), Vector2(1, 0)]:
-		belt_tool.draw_between(Vector2(14.0, 11.0), Vector2(14.0, 11.0) + d * 1.75)
+		belt_tool.draw_between(_o(14.0, 11.0), _o(14.0, 11.0) + d * 1.75)
 		var good: bool = belt_tool.pts.size() > 1
 		if good:
 			var p0: Vector3 = belt_tool.pts[0]
@@ -2602,7 +3197,7 @@ func _belt_test() -> void:
 	res["free_start_any_direction"] = dirs_ok
 	# 7) a free belt, then keep going from its loose end
 	var before := belts.size()
-	belt_tool.draw_between(Vector2(13.75, 10.5), Vector2(15.75, 10.5))
+	belt_tool.draw_between(_o(13.75, 10.5), _o(15.75, 10.5))
 	res["draw_valid"] = belt_tool.phase == "edit" and belt_tool.state != 2
 	belt_tool.build()
 	res["belt_built"] = belts.size() == before + 1
@@ -2612,7 +3207,7 @@ func _belt_test() -> void:
 		if Vector2(m.position.x, m.position.z).distance_to(first_bl["b"]) < 0.01:
 			ringed = true
 	res["loose_end_ringed"] = ringed
-	belt_tool.draw_between(first_bl["b"] + Vector2(0.1, 0.05), Vector2(16.75, 11.75))
+	belt_tool.draw_between(first_bl["b"] + Vector2(0.1, 0.05), _o(16.75, 11.75))
 	res["continues_from_end"] = belt_tool.a_from == first_bl and belt_tool.a.distance_to(first_bl["b"]) < 0.001
 	belt_tool.build()
 	var second_bl: Dictionary = belts[belts.size() - 1]
@@ -2634,11 +3229,185 @@ func _belt_test() -> void:
 	get_tree().quit()
 
 
+func _first(key: String) -> Variant:
+	for e in placed:
+		if e["key"] == key:
+			return e
+	return null
+
+
+## Dry, empty ground (nothing at all within `r` tiles) for a test object.
+func _clear_spot(r: float) -> Vector2:
+	var y0 := r + 1.0
+	while y0 < N - r - 1.0:
+		var x0 := r + 1.0
+		while x0 < N - r - 1.0:
+			var p := Vector2(x0, y0)
+			var ok := true
+			for d in [Vector2(-r, -r), Vector2(r, -r), Vector2(-r, r), Vector2(r, r), Vector2.ZERO]:
+				if sample.call(p.x + d.x, p.y + d.y) < water + 0.035:
+					ok = false
+			if ok:
+				for o in obstacles:
+					if (o["pos"] as Vector2).distance_to(p) < r + (o["half"] as Vector2).length():
+						ok = false
+						break
+			if ok:
+				return p
+			x0 += 0.5
+		y0 += 0.5
+	return Vector2(-1, -1)
+
+
+func _nature_test() -> void:
+	await get_tree().process_frame
+	for i in range(20):
+		await get_tree().process_frame
+	var res := {}
+	var palm = _first("palm")
+	res["palm_is_object"] = palm != null and palm["obstacle"]["kind"] == "nature"
+	# tap it through the real input path: it opens for moving, with an axe to chop it
+	await _tap_world(Vector3(palm["pos"].x, palm["y"], palm["pos"].y))
+	res["tap_opens_palm"] = placer.active and placer.editing == palm
+	var wood0 := int(inv.get("wood", 0))
+	var fib0 := int(inv.get("fiber", 0))
+	var n_anims := anims.size()
+	placer.remove_selected()
+	res["chop_gives_wood"] = int(inv.get("wood", 0)) == wood0 + 2 and int(inv.get("fiber", 0)) == fib0 + 1
+	res["chop_removes"] = not placed.has(palm) and not obstacles.has(palm["obstacle"])
+	res["chop_drops_anim"] = anims.size() == n_anims - 1
+	for i in range(60):
+		await get_tree().process_frame
+	res["palm_freed"] = not is_instance_valid(palm["pivot"])
+	# move a bush: same object, new spot
+	var trng := RandomNumberGenerator.new()
+	var bspot := _clear_spot(1.6)
+	var bush = _add_nature("bush", bspot, 0, trng) if bspot.x > 0 else null
+	res["found_bush"] = bush != null
+	if bush != null:
+		placer.begin("bush", bush)
+		var dest := Vector2(-1, -1)
+		for d in [Vector2(1.25, 0), Vector2(-1.25, 0), Vector2(0, 1.25), Vector2(0, -1.25)]:
+			placer.raw = (bush["pos"] as Vector2) + d
+			placer._update()
+			if placer.state == placer.OK and dest.x < 0:
+				dest = placer.raw
+		placer.raw = dest
+		placer._update()
+		var want: Vector2 = placer.pos
+		placer.confirm()
+		res["bush_moved"] = dest.x > 0 and placed.has(bush) and (bush["pos"] as Vector2).distance_to(want) < 0.001 and is_instance_valid(bush["pivot"])
+	# a building over a rock clears it and banks the stone
+	var rspot := _clear_spot(1.8)
+	var rock = _add_nature("rock", rspot, 0, trng) if rspot.x > 0 else null
+	res["found_rock"] = rock != null
+	if rock != null:
+		_start_placing("smelter")
+		placer.raw = rock["pos"]
+		placer._update()
+		res["over_rock_yellow"] = placer.state == placer.TOUCHING and placer.clears.has(rock)
+		var st0 := int(inv.get("stone", 0))
+		var gain: int = _nature_yield(rock)["stone"]
+		placer.confirm()
+		res["rock_cleared"] = not placed.has(rock) and int(inv.get("stone", 0)) == st0 + gain
+		res["smelter_built"] = placed[placed.size() - 1]["key"] == "smelter"
+	# a belt straight through a bush clears it too
+	var b2spot := _clear_spot(1.6)
+	var b2 = _add_nature("bush", ((b2spot / 0.25).round() * 0.25), 1, trng) if b2spot.x > 0 else null
+	res["found_bush2"] = b2 != null
+	if b2 != null:
+		_start_belt()
+		var bp: Vector2 = ((b2["pos"] as Vector2) / 0.25).round() * 0.25
+		belt_tool.draw_between(bp - Vector2(1.25, 0), bp + Vector2(1.25, 0))
+		res["belt_over_bush_clears"] = belt_tool.phase == "edit" and belt_tool.clears.has(b2)
+		var f0 := int(inv.get("fiber", 0))
+		belt_tool.build()
+		belt_tool.end()
+		res["belt_cleared_bush"] = not placed.has(b2) and int(inv.get("fiber", 0)) == f0 + 2
+	# decor beside a tree only touches; it never clears it
+	var tspot := _clear_spot(1.0)
+	var tr = _add_nature("tree", tspot, 0, trng) if tspot.x > 0 else null
+	res["found_tree"] = tr != null
+	if tr != null:
+		placer.snap_i = 1
+		_start_placing("palm")
+		placer.raw = (tr["pos"] as Vector2) + Vector2(0.2, 0)
+		placer._update()
+		res["decor_never_clears"] = placer.clears.is_empty() and placer.state == placer.TOUCHING
+		placer.cancel()
+		placer.snap_i = 0
+	# the stores row shows what was gathered
+	res["stores_shown"] = int(inv.get("wood", 0)) > 0 and goal_box.get_child_count() >= 4
+	for i in range(30):
+		await get_tree().process_frame
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("NATURETEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+## Save round trip, run as three separate starts: 1 builds things and saves,
+## 2 loads and compares, 3 boots over a broken save (must start fresh, no crash).
+func _save_test(phase: String) -> void:
+	for i in range(10):
+		await get_tree().process_frame
+	var exp_path := "user://test_expect.json"
+	var res := {}
+	if phase == "1":
+		res["fresh_start"] = _first("hub") != null and _first("crate") != null and _first("smelter") == null
+		var tr = _first("tree")
+		_clear_nature(tr, false)
+		var mspot := _clear_spot(2.2)
+		var mi := _build_placed("miner", mspot - Vector2(1.5, 0), 0.0, gy(mspot.x, mspot.y), false)
+		var ki := _build_placed("smelter", mspot + Vector2(2.0, 0.5), 0.0, gy(mspot.x, mspot.y), false)
+		_start_belt()
+		belt_tool.draw_between(ports_of(mi)[0]["pos"], ports_of(ki)[0]["pos"])
+		belt_tool.build()
+		belt_tool.end()
+		var bush = _first("bush")
+		_move_placed(bush, (bush["pos"] as Vector2) + Vector2(0.5, 0.25), 0.7, bush["y"])
+		target = Vector3(12.5, pad_y, 20.5)
+		_save_game()
+		var bl: Dictionary = belts[belts.size() - 1]
+		var expect := {"placed": placed.size(), "belts": belts.size(), "la": bl["la"]["id"] if bl["la"] != null else -1,
+			"lb": bl["lb"]["id"] if bl["lb"] != null else -1, "wood": inv.get("wood", 0), "bush": bush["id"],
+			"bx": bush["pos"].x, "bz": bush["pos"].y, "br": bush["rot"], "ids": placed.map(func(e): return e["id"])}
+		var f := FileAccess.open(exp_path, FileAccess.WRITE)
+		f.store_string(JSON.stringify(expect))
+		f.close()
+		res["saved"] = FileAccess.file_exists(save_path)
+		res["belt_linked"] = expect["la"] == mi["id"] and expect["lb"] == ki["id"]
+	elif phase == "2":
+		var ex = JSON.parse_string(FileAccess.get_file_as_string(exp_path))
+		res["same_count"] = placed.size() == int(ex["placed"]) and belts.size() == int(ex["belts"])
+		var ids := placed.map(func(e): return e["id"])
+		var same_ids := true
+		for i in ex["ids"]:
+			same_ids = same_ids and ids.has(int(i))
+		res["same_ids"] = same_ids
+		var bl2: Dictionary = belts[belts.size() - 1]
+		res["belt_links_back"] = bl2["la"] != null and bl2["la"]["id"] == int(ex["la"]) and bl2["lb"] != null and bl2["lb"]["id"] == int(ex["lb"])
+		res["belt_on_ports"] = bl2["la"] != null and (bl2["a"] as Vector2).distance_to(ports_of(_entry_by_id(bl2["la"]["id"]))[0]["pos"]) < 0.001
+		res["stores_back"] = int(inv.get("wood", 0)) == int(ex["wood"]) and int(ex["wood"]) > 0
+		var bush2 = _entry_by_id(int(ex["bush"]))
+		res["moved_bush_back"] = bush2 != null and (bush2["pos"] as Vector2).distance_to(Vector2(float(ex["bx"]), float(ex["bz"]))) < 0.001 and absf(bush2["rot"] - float(ex["br"])) < 0.001
+		res["camera_back"] = Vector2(target.x, target.z).distance_to(Vector2(12.5, 20.5)) < 0.01
+		res["new_ids_unique"] = _next_id > ids.max()
+	else:
+		res["bad_save_fresh_start"] = _first("hub") != null and _first("smelter") == null and placed.size() > 50
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("SAVETEST%s %s %s" % [phase, res, "PASS" if ok else "FAIL"])
+	get_tree().quit()
+
+
 ## Open ground for a 1x1 drill with a 2x2 kiln 3.5 tiles east of it.
 func _free_pair() -> Vector2:
 	for j in range(3, 20):
 		for i in range(3, 17):
-			var p := Vector2(i + 0.5, j + 0.5)
+			var p := _o(i + 0.5, j + 0.5)
 			var ok := true
 			for kp in [["miner", p], ["smelter", p + Vector2(3.5, 0.5)]]:
 				placer.begin(kp[0])

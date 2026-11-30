@@ -234,21 +234,34 @@ uniform float wind = 1.0;
 uniform sampler2D occ : filter_linear, repeat_disable;
 uniform float occ_n = 24.0;
 uniform bool use_occ = false;
+uniform sampler2D hmap : filter_nearest, repeat_disable;
+uniform float N = 24.0;
+uniform vec2 centre = vec2(12.0);
+uniform float field = 22.0;
+uniform float min_e = 0.575;
+uniform bool flowers = false;
 """ + COMMON + """
 varying float hgt;
 void vertex() {
 	hgt = VERTEX.y;
-	// no grass where something is built (the map updates when things move)
-	if (use_occ) {
-		vec3 root = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-		if (textureLod(occ, root.xz / occ_n, 0.0).r > 0.5) {
-			VERTEX = vec3(0.0);
-		}
-	}
-	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	float sway = sin(TIME * 1.6 + w.x * 0.9 + w.z * 0.6) * 0.5 + sin(TIME * 2.7 + w.x * 2.0) * 0.2;
-	VERTEX.x += sway * hgt * hgt * 0.9 * wind;
-	VERTEX.z += sway * hgt * hgt * 0.4 * wind;
+	// every blade lives in a square around the camera: wrap it into the square,
+	// stand it on the terrain there, and hide it where it shouldn't grow
+	vec3 root = MODEL_MATRIX[3].xyz;
+	vec2 lo = centre - vec2(field * 0.5);
+	vec2 wr = lo + mod(root.xz - lo, vec2(field));
+	float e = hsample(hmap, wr, N) + (vnoise(wr * 1.7) - 0.5) * 0.035;
+	float keep = step(min_e + hash12(root.xz) * 0.02, e);
+	if (flowers) keep *= step(0.55, vnoise(wr * 0.6 + vec2(5.0)));
+	if (use_occ && textureLod(occ, wr / occ_n, 0.0).r > 0.5) keep = 0.0;
+	if (wr.x < 0.0 || wr.y < 0.0 || wr.x > N || wr.y > N) keep = 0.0;
+	float edge = max(abs(wr.x - centre.x), abs(wr.y - centre.y)) / (field * 0.5);
+	keep *= 1.0 - smoothstep(0.72, 1.0, edge);
+	vec3 shift = vec3(wr.x - root.x, e - 0.46, wr.y - root.z);
+	vec3 v = VERTEX * keep;
+	float sway = sin(TIME * 1.6 + wr.x * 0.9 + wr.y * 0.6) * 0.5 + sin(TIME * 2.7 + wr.x * 2.0) * 0.2;
+	v.x += sway * hgt * hgt * 0.9 * wind * keep;
+	v.z += sway * hgt * hgt * 0.4 * wind * keep;
+	VERTEX = v + inverse(mat3(MODEL_MATRIX)) * shift;
 	NORMAL = vec3(0.0, 1.0, 0.0);
 }
 void fragment() {

@@ -1,6 +1,6 @@
 # Tidewater
 
-An isometric, pixel-art factory-automation game for Android, built with Godot 4.
+A cozy factory-automation game for Android in soft, painterly 3D, built with Godot 4.
 You land on a tidal ocean world, tap ore out of the reefs, and belt it through
 smelters and constructors into the **Tide Hub** to complete shipment tiers.
 The twist: **the tide comes in and out**. Tidal flats flood at high tide, which
@@ -8,10 +8,35 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.9 Cozy Lab (portrait)
+## Current build: v0.10 (portrait)
 
-The APK opens a **Cozy Lab** diorama that sets the new art direction: soft, painterly 3D in the
-spirit of cozy builders. Smooth rounded shapes, warm golden light with soft shadows, lush
+**The island** is now 64 by 64 tiles (almost 7 times the old one): a forest of round broadleaf trees
+to the north-west, a meadow in the middle with the start pad, highlands to the north-east, a rocky
+headland to the south-west, a lagoon with tidal flats to the south-east, a little harbour (pier and
+boat) south of the start, and two islets offshore. **Resource nodes** (ironsand, copper, clay, stone;
+some "rich") sit around the island; tap one to see what it is. Drills will go on them once production
+arrives.
+
+**Fresh start:** a new island begins with just the lighthouse hub, a supply crate and a lamp. The
+goal card (top-left) gives you the first goals, and the row under it shows your **stores**.
+
+**Nature:** every tree, palm, bush and rock is a real object. **Tap one** to drag it somewhere else, or
+tap the **axe** to chop it: trees and palms topple, bushes and rocks crumble, and you get **wood,
+fiber or stone** (for building costs, coming with production). Anything you build or a conveyor you
+lay over nature **clears it automatically**; the ghost turns yellow and says what it will clear and what
+you'll get. A tree or bush you plant beside another only "touches", it never clears it. Plant more
+from Decor.
+
+**The tide** never wrecks anything: ground is only buildable if it stays dry at high tide, kelp rafts
+only go where the water stays deep at low tide, and rafts ride up and down with the tide.
+
+**Saving:** the island saves by itself a moment after every change and when you leave the app. If a
+save can't be read, or a save never finished loading, you get a fresh island instead of a crash.
+**Menu** (top right, the dots) has "Start a new island" (tap twice).
+
+### Look, camera and building
+
+The art direction is soft, painterly 3D in the spirit of cozy builders. Smooth rounded shapes, warm golden light with soft shadows, lush
 swaying grass and flowers, a sea that runs to the horizon under a real sky, no pixel jitter.
 
 **Camera:** one finger drags to pan (it glides). Two fingers: **twist to rotate**, **pinch to zoom**,
@@ -116,8 +141,10 @@ src/building.gd               machine logic + animation
 src/terrain_layer.gd          terrain + animated water shader
 src/belt_layer.gd             belts and items
 src/overlay.gd                ghosts, selection, seagulls
-lab4.tscn, src/v4/            v0.4 Cozy Lab: soft shaders (shaders4.gd), rounded-mesh kit (kit.gd),
-                              cozy props (props4.gd), island/sea/grass (world4.gd), scene + UI (lab4.gd)
+lab4.tscn, src/v4/            current game: soft shaders (shaders4.gd), rounded-mesh kit (kit.gd),
+                              cozy props (props4.gd), ground/sea/grass (world4.gd), the 64x64 island
+                              layout (island.gd), placing (placer.gd), conveyors (belts.gd),
+                              scene + UI + saving (lab4.gd)
 assets/fonts/Fredoka-*        Fredoka (SIL Open Font License, see OFL-Fredoka.txt)
 lab3d.tscn, src/v3/           v0.3 3D Style Lab: pixel toon shaders (shaders.gd), terraced island +
                               sea (terrain3d.gd), steampunk props (props3d.gd), UI bits (ui3.gd)

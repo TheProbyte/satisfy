@@ -5,6 +5,7 @@ extends Node
 
 const Kit = preload("res://src/v4/kit.gd")
 const P4 = preload("res://src/v4/props4.gd")
+const IL = preload("res://src/v4/island.gd")
 
 const STEP := 0.14          # sample spacing along a belt (tiles)
 const SNAP_PORT := 0.55     # how close an end must be to latch onto a port
@@ -416,6 +417,7 @@ var options := []            # every right-angle shape that fits, best first
 var opt_i := 0
 var pref := []               # [da, db] the player flipped to (kept while adjusting)
 var state := 0               # 0 ok, 1 touching, 2 blocked
+var clears := []             # trees/bushes/rocks this belt would clear
 var why := ""
 var square := true           # right-angle routing (Satisfactory-style); off = smooth curve
 var snap_grid := true
@@ -697,13 +699,21 @@ func _route_options() -> Array:
 			if poly == null:
 				continue
 			var p3 := _heights(game, _resample(poly, STEP), a_y, b_y)
-			out.append({"da": da, "db": db, "pts": p3, "mode": "square", "score": length_of(p3) + 0.4 * (wp.size() - 2)})
+			# fewer corners first; on a tie, leave along the longer way
+			var sc: float = length_of(p3) + 0.4 * (wp.size() - 2) - 0.01 * (da as Vector2).dot(to.normalized())
+			out.append({"da": da, "db": db, "pts": p3, "mode": "square", "score": sc})
 	if out.is_empty():
 		var da1: Vector2 = das[0]
 		var r1 := route(game, a, da1, a_y, b, da1 if free_b else b_fix, b_y, true, not free_b)
 		return [{"da": da1, "db": r1["db"], "pts": r1["pts"], "mode": r1["mode"]}]
 	out.sort_custom(func(x, y): return x["score"] < y["score"])
-	return out
+	# flipping swaps between the best shape and the best one that bends the other way
+	var best: Dictionary = out[0]
+	for o in out.slice(1):
+		var differs: bool = (o["da"] as Vector2).dot(best["da"]) < 0.99 if free_a else (o["db"] as Vector2).dot(best["db"]) < 0.99
+		if differs:
+			return [best, o]
+	return [best]
 
 
 func _recompute() -> void:
@@ -744,6 +754,7 @@ func flip_corner() -> void:
 func _validate() -> void:
 	state = 0
 	why = ""
+	clears = []
 	var L := length_of(pts)
 	if L < MIN_LEN:
 		state = 2
@@ -754,13 +765,20 @@ func _validate() -> void:
 		why = "Too tight a bend"
 		return
 	for p in pts:
-		if game.sample.call(p.x, p.z) < game.water + 0.005:
+		if game.sample.call(p.x, p.z) < IL.HIGH_WATER + 0.005:
 			state = 2
-			why = "Belts can't cross water"
+			why = "Belts can't cross water (or where the tide comes in)"
 			return
 	var mine := obstacles_for(pts)
+	var box := Rect2(Vector2(pts[0].x, pts[0].z), Vector2.ZERO)
+	for p in pts:
+		box = box.expand(Vector2(p.x, p.z))
+	box = box.grow(0.4)
 	for o in game.obstacles:
 		if o["kind"] == "foundation":
+			continue
+		var reach: float = (o["half"] as Vector2).length()
+		if not box.grow(reach).has_point(o["pos"]):
 			continue
 		if a_from != null and o.get("belt") == a_from:
 			continue
@@ -770,6 +788,8 @@ func _validate() -> void:
 		for m in mine:
 			if game.placer.obb_overlap(m["pos"], m["half"], m["rot"], o["pos"], o["half"], o["rot"]):
 				state = 1
+				if o["kind"] == "nature" and not clears.has(rec):
+					clears.append(rec)   # belts clear trees and rocks in their way
 				break
 
 
@@ -816,9 +836,11 @@ func build() -> void:
 	var carry := ""
 	if a_from != null:
 		carry = game.belt_item(a_from)
+	game._clear_many(clears.duplicate())
 	var nb: Dictionary = game._build_belt(a, a_dir, a_y, a_link, b, b_dir, b_y, b_link, pts, carry, square)
 	if a_from != null:
 		nb["from"] = a_from["id"]
+	game._changed()
 	var connected := b_link != null
 	_discard()
 	_show_ports(true)
@@ -956,13 +978,18 @@ static func _same_link(x, y) -> bool:
 
 
 func _near_preview(screen: Vector2) -> bool:
-	for i in range(0, pts.size(), 2):
-		var p: Vector3 = pts[i]
-		var p3 := p + Vector3(0, 0.1, 0)
+	var prev = null
+	for i in range(pts.size()):
+		var p3: Vector3 = pts[i] + Vector3(0, 0.1, 0)
 		if game.cam.is_position_behind(p3):
+			prev = null
 			continue
-		if game.cam.unproject_position(p3).distance_to(screen) < 22.0:
+		var sp: Vector2 = game.cam.unproject_position(p3)
+		if prev != null and Geometry2D.get_closest_point_to_segment(screen, prev, sp).distance_to(screen) < 22.0:
 			return true
+		if sp.distance_to(screen) < 22.0:
+			return true
+		prev = sp
 	return false
 
 
@@ -1004,6 +1031,8 @@ func _hint_text() -> String:
 	if phase == "drawing":
 		return "Plugs into that input - lift your finger" if b_link != null else "Lift your finger to check it"
 	if state == 1:
+		if not clears.is_empty():
+			return "Clears %s" % game._clear_summary(clears)
 		return "Crosses something - you can still build it"
 	return "Drag the round ends to adjust, then tap the check"
 
