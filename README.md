@@ -13,7 +13,8 @@ No combat. You build, optimise, and expand.
 **Production is real now.** Conveyors carry actual items, machines turn them into new ones, and
 everything you deliver to the **lighthouse** goes into the **stores** (shown under the goal card).
 
-- **Pump Drills** go on resource nodes (they click onto the nearest one; one drill per node). Ironsand
+- **Pump Drills** go on resource nodes: picking one up jumps the ghost to the nearest free node the
+  current shipment needs (and rings every free node, coloured by what it gives); one drill per node. Ironsand
   gives ironsand, copper nodes copper ore, clay banks clay, quarries stone. Rich nodes are faster.
 - **Woodcutter's Hut** gathers wood from the trees around it (more trees, faster; it never cuts them down).
 - **Stone Kiln** smelts whatever arrives: ironsand into iron ingots, copper ore into copper ingots,
@@ -30,6 +31,7 @@ everything you deliver to the **lighthouse** goes into the **stores** (shown und
   2. **Foothold** (20 iron plates, 10 iron rods, 20 planks): copper wire and bricks
   3. **Harbor** (30 wire, 20 bricks, 30 iron plates): the Tide Mill and drive shafts come next update
 - A fresh island's supply crate starts you with 12 wood and 8 stone; chop and break rocks for the rest.
+- Items on conveyors and inside machines are saved with the island.
 
 ## Earlier in v0.11
 

@@ -109,7 +109,7 @@ func _ready() -> void:
 	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
 		if _args.has(f):
 			starter = true
-	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot")
+	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest")
 	if _args.has("newislandtest"):
 		no_save = false
 		save_path = "user://test_island2.json"
@@ -228,6 +228,8 @@ func _ready() -> void:
 			cur_target = target
 			_select("nature", best, Vector3(best["pos"].x, best["y"] + NATURE_SHAPE[best["key"]][0] * 0.85, best["pos"].y))
 	if _args.has("ghost"):
+		if _args.has("nosave") and not starter:
+			factory.free_build = true   # screenshots of any building
 		_start_placing(_args["ghost"])
 		if _args.has("ghostat"):
 			var gv: PackedStringArray = _args["ghostat"].split(",")
@@ -259,6 +261,8 @@ func _ready() -> void:
 		_opening_test()
 	if _args.has("openingshot"):
 		_opening_test(false)
+	if _args.has("harbortest"):
+		_harbor_test()
 	if _args.has("rotshot"):
 		for e in placed:
 			if e["key"] == "smelter":
@@ -883,8 +887,10 @@ func _process(dt: float) -> void:
 	water_node.position = Vector3(snappedf(cur_target.x, 4.0), (water - W4.BASE_E) * W4.Y_SCALE, snappedf(cur_target.z, 4.0))
 	for gm in grass_mats:
 		(gm as ShaderMaterial).set_shader_parameter("centre", Vector2(cur_target.x, cur_target.z))
-	if _goal_dirty:
+	_goal_cool -= dt
+	if _goal_dirty and _goal_cool <= 0.0:
 		_goal_dirty = false
+		_goal_cool = 0.25
 		_refresh_goal()
 	_update_bubble()
 	_update_debris(dt)
@@ -1935,11 +1941,11 @@ func _icon_eye(ci: Control, c: Vector2, top: bool) -> void:
 ## Each tier is a shipment: gather the goods in the lighthouse's stores, then
 ## ship them to unlock new buildings and recipes.
 const GOALS := [
-	{"name": "Landfall", "ship": {"iron_ingot": 15}, "unlocks": ["constructor", "sawmill", "foundation2"],
+	{"name": "Landfall", "ship": {"iron_ingot": 15}, "unlocks": ["constructor", "sawmill", "foundation2"], "ores": ["ironsand"],
 		"hint": "Pump Drill on ironsand, a Stone Kiln, conveyors to the lighthouse", "say": "Press Works, Sawmill, Big Foundation"},
-	{"name": "Foothold", "ship": {"iron_plate": 20, "iron_rod": 10, "plank": 20}, "unlocks": ["recipe:wire", "recipe:bricks"],
+	{"name": "Foothold", "ship": {"iron_plate": 20, "iron_rod": 10, "plank": 20}, "unlocks": ["recipe:wire", "recipe:bricks"], "ores": ["ironsand"],
 		"hint": "Press Works makes plates or rods (tap it to switch); the Sawmill makes planks", "say": "copper wire and bricks"},
-	{"name": "Harbor", "ship": {"wire": 30, "brick": 20, "iron_plate": 30}, "unlocks": [],
+	{"name": "Harbor", "ship": {"wire": 30, "brick": 20, "iron_plate": 30}, "unlocks": [], "ores": ["copper", "clay"],
 		"hint": "Copper ingots into the Press make wire; clay into the Kiln makes bricks", "say": "the Tide Mill and drive shafts (next update)"},
 ]
 var goal_i := 0
@@ -2429,6 +2435,7 @@ func _build_placed(key: String, pos: Vector2, rot: float, y: float, pop: bool, e
 	entry["obstacle"] = ob
 	obstacles.append(ob)
 	placed.append(entry)
+	_by_id[entry["id"]] = entry
 	if pop:
 		_pop(pivot, maxf(f[0].x, f[0].y))
 	if occ_img and not nat:
@@ -2473,6 +2480,7 @@ func _move_placed(entry: Dictionary, pos: Vector2, rot: float, y: float) -> void
 func _remove_placed(entry: Dictionary, puff: bool) -> void:
 	obstacles.erase(entry["obstacle"])
 	placed.erase(entry)
+	_by_id.erase(entry["id"])
 	# taking something down gives back what it cost and anything it was holding
 	var held: Dictionary = factory.contents(entry)
 	for it in held:
@@ -2551,6 +2559,7 @@ func _clear_nature(e: Dictionary, anim: bool = true) -> void:
 	var gain := _nature_yield(e)
 	obstacles.erase(e["obstacle"])
 	placed.erase(e)
+	_by_id.erase(e["id"])
 	var pv: Node3D = e["pivot"]
 	_forget_anims(pv)
 	for it in gain:
@@ -2621,6 +2630,7 @@ var starter := false
 var no_save := false
 var _save_t := -1.0
 var _autosave_t := 0.0
+var _loaded_items := -1      # items on belts right after loading (for the save test)
 
 
 func _clean_cost(c) -> Dictionary:
@@ -2665,11 +2675,22 @@ func _save_game() -> void:
 			pe["paid"] = e["paid"]
 		if e["key"] == "constructor":
 			pe["set"] = factory.state(e)["set"]
+		if e.has("m"):
+			# what the machine is holding (a craft in progress counts as its inputs)
+			var held := {}
+			for it in e["m"]["in"]:
+				held[it] = int(e["m"]["in"][it])
+			if e["m"]["busy"] != null:
+				for it in e["m"]["busy"]["in"]:
+					held[it] = int(held.get(it, 0)) + int(e["m"]["busy"]["in"][it])
+			pe["min"] = held
+			pe["mout"] = e["m"]["out"]
 		d["placed"].append(pe)
 	for bl in belts:
 		d["belts"].append({"id": bl["id"], "a": _v2a(bl["a"]), "da": _v2a(bl["da"]), "ya": bl["ya"], "la": _link_a(bl["la"]),
 			"b": _v2a(bl["b"]), "db": _v2a(bl["db"]), "yb": bl["yb"], "lb": _link_a(bl["lb"]), "from": bl.get("from", -1),
-			"carry": bl.get("carry", ""), "sq": bl.get("square", true), "paid": bl.get("paid", {})})
+			"carry": bl.get("carry", ""), "sq": bl.get("square", true), "paid": bl.get("paid", {}),
+			"items": bl.get("flow", []).map(func(it): return [it["it"], snappedf(it["s"], 0.001)])})
 	var tmp := save_path + ".tmp"
 	var f := FileAccess.open(tmp, FileAccess.WRITE)
 	if f == null:
@@ -2716,6 +2737,13 @@ func _load_game_inner() -> bool:
 		le["paid"] = _clean_cost(pe.get("paid"))   # things built before costs existed refund nothing
 		if pe.has("set"):
 			le["set"] = str(pe["set"])
+		if factory.is_machine(le) and (pe.has("min") or pe.has("mout")):
+			var ms: Dictionary = factory.state(le)
+			ms["in"] = _clean_cost(pe.get("min"))
+			if typeof(pe.get("mout")) == TYPE_ARRAY:
+				for it in pe["mout"]:
+					if ITEMS.has(str(it)):
+						ms["out"].append(str(it))
 		n += 1
 		if n % 8 == 0:
 			await _budget(0.32 + 0.4 * n / maxf(1.0, d["placed"].size()))
@@ -2740,6 +2768,15 @@ func _load_game_inner() -> bool:
 		bl["id"] = int(be.get("id", bl["id"]))
 		bl["from"] = int(be.get("from", -1))
 		bl["paid"] = _clean_cost(be.get("paid"))
+		# the items that were riding it
+		if typeof(be.get("items")) == TYPE_ARRAY:
+			var lim: float = bl["len"]
+			for pair in be["items"]:
+				if pair is Array and pair.size() == 2 and ITEMS.has(str(pair[0])):
+					factory._push(bl, str(pair[0]))
+					var sv := minf(float(pair[1]), lim)
+					bl["flow"][bl["flow"].size() - 1]["s"] = sv
+					lim = maxf(sv - FX.SPACING, 0.0)
 		_next_belt_id = maxi(_next_belt_id, bl["id"] + 1)
 	_next_id = maxi(_next_id, int(d.get("next_id", 1)))
 	_next_belt_id = maxi(_next_belt_id, int(d.get("next_belt", 1)))
@@ -2761,6 +2798,7 @@ func _load_game_inner() -> bool:
 		view = clampf(float(cm[4]), 0.0, 1.0)
 	time_i = clampi(int(d.get("time", 0)), 0, TIMES.size() - 1)
 	weather_i = clampi(int(d.get("sky", 0)), 0, WEATHERS.size() - 1)
+	_loaded_items = factory.items_on_belts()
 	return true
 
 
@@ -2773,11 +2811,12 @@ func _new_island() -> void:
 	get_tree().reload_current_scene()
 
 
+var _by_id := {}
+
+
 func _entry_by_id(id: int) -> Variant:
-	for e in placed:
-		if e["id"] == id:
-			return e
-	return null
+	var e = _by_id.get(id)
+	return e if e != null and placed.has(e) else null
 
 
 ## World-space ports of a placed machine: [{pos, dir (outward), y, kind}]
@@ -3198,6 +3237,7 @@ var _chip_mesh: BoxMesh
 var _chip_mats := {}
 var _last_buzz := 0
 var _goal_dirty := false
+var _goal_cool := 0.0
 
 
 func _chop(e: Dictionary) -> void:
@@ -3469,6 +3509,30 @@ func _start_placing(key: String) -> void:
 	_close_drawer()
 	_placing_changed(true)
 	placer.begin(key)
+	if key == "miner":
+		# drills only go on nodes: start on the nearest free one and glide the view there
+		var here := Vector2(target.x, target.z)
+		var wanted: Array = GOALS[goal_i].get("ores", []) if goal_i < GOALS.size() else []
+		var best = null
+		for pass_i in range(2):   # first what the current shipment needs, then anything
+			for nd in nodes:
+				if _node_drilled(nd) or (pass_i == 0 and not (nd["type"] in wanted)):
+					continue
+				if best == null or here.distance_to(nd["pos"]) < here.distance_to(best["pos"]):
+					best = nd
+			if best != null:
+				break
+		if best != null:
+			placer.raw = best["pos"]
+			placer._update()
+			target = Vector3(best["pos"].x, pad_y, best["pos"].y)
+
+
+func _node_drilled(nd: Dictionary) -> bool:
+	for e in placed:
+		if e["key"] == "miner" and (e["pos"] as Vector2).distance_to(nd["pos"]) < 0.3:
+			return true
+	return false
 
 
 func _placing_changed(on: bool) -> void:
@@ -4475,6 +4539,21 @@ func _econ_test() -> void:
 	placer.confirm()
 	var drill = placed[placed.size() - 1]
 	res["drill_paid"] = drill["key"] == "miner" and int(inv.get("wood", 0)) == 6 and int(inv.get("stone", 0)) == 4
+	# a belt leaving the drill is never yellow because of the node it stands on
+	for e in placed.duplicate():
+		if e["key"] in PL.NATURE and (e["pos"] as Vector2).distance_to(drill["pos"]) < 4.0:
+			_clear_nature(e, false)
+	var dp: Dictionary = ports_of(drill)[0]
+	_start_belt()
+	belt_tool.draw_between(dp["pos"], (dp["pos"] as Vector2) + (dp["dir"] as Vector2) * 2.0)
+	res["drill_belt_not_yellow"] = belt_tool.phase == "edit" and belt_tool.state == 0
+	if not res["drill_belt_not_yellow"]:
+		print("drill belt state=", belt_tool.state, " why=", belt_tool.why)
+	belt_tool._discard()
+	belt_tool.end()
+	inv["wood"] = 6
+	inv["stone"] = 4
+	inv.erase("fiber")
 	# one drill per node
 	_start_placing("miner")
 	placer.raw = nd["pos"]
@@ -4623,6 +4702,148 @@ func _opening_test(finish: bool = true) -> void:
 	get_tree().quit()
 
 
+## Place something with the real placer (paying for it) at or around p.
+func _place_near(key: String, p: Vector2, rot_deg: float = 0.0) -> Variant:
+	var cands := [p]
+	for rr in [1.5, 2.5, 3.5, 4.5]:
+		for k in range(12):
+			cands.append(p + Vector2.from_angle(k * TAU / 12.0) * rr)
+	for c in cands:
+		_start_placing(key)
+		placer.raw_rot = deg_to_rad(rot_deg)
+		placer.raw = c
+		placer._update()
+		if placer.state != placer.BLOCKED and (key != "miner" or placer.pos.distance_to(p) < 0.01):
+			placer.confirm()
+			return placed[placed.size() - 1]
+		placer.cancel()
+	print("could not place ", key, " near ", p)
+	return null
+
+
+## A paid conveyor from one machine's output to another's (nearest free) input.
+func _connect(from_e: Dictionary, to_e: Dictionary) -> bool:
+	var fp := ports_of(from_e)
+	var tp := ports_of(to_e)
+	var outs := []
+	var ins := []
+	for i in range(fp.size()):
+		if fp[i]["kind"] == "out" and not port_taken(from_e, i):
+			outs.append(i)
+	for i in range(tp.size()):
+		if tp[i]["kind"] == "in" and not port_taken(to_e, i):
+			ins.append(i)
+	if outs.is_empty():
+		return false
+	var o0: Vector2 = fp[outs[0]]["pos"]
+	ins.sort_custom(func(x, y): return (tp[x]["pos"] as Vector2).distance_to(o0) < (tp[y]["pos"] as Vector2).distance_to(o0))
+	_start_belt()
+	for oi in outs:
+		for ii in ins:
+			belt_tool.draw_between(fp[oi]["pos"], tp[ii]["pos"])
+			if belt_tool.phase == "edit" and belt_tool.state != 2 and belt_tool.b_link != null and belt_tool.b_link["id"] == to_e["id"]:
+				belt_tool.build()
+				belt_tool.end()
+				return true
+			belt_tool._discard()
+	belt_tool.end()
+	print("could not connect ", from_e["key"], " -> ", to_e["key"])
+	return false
+
+
+func _run_until(need: Dictionary, limit: float) -> float:
+	var waited := 0.0
+	while waited < limit:
+		var done := true
+		for it in need:
+			done = done and int(inv.get(it, 0)) >= int(need[it])
+		if done:
+			break
+		_ff(10.0)
+		waited += 10.0
+	return waited
+
+
+## The whole tech tree so far on a fresh island with real costs: every machine,
+## the plates/rods switch through a real tap, wire and bricks after Foothold,
+## and all three shipments. (Raw wood and stone are handed over in bulk, as if
+## chopped: the opening test proves that part.)
+func _harbor_test() -> void:
+	for i in range(5):
+		await get_tree().process_frame
+	var res := {}
+	inv["wood"] = 400
+	inv["stone"] = 300
+	var hub = _first("hub")
+	# Landfall: rich ironsand -> kiln -> lighthouse (and enough spare ingots to build with)
+	var n_iron = _nearest_node("ironsand", hub["pos"])
+	var d1 = _place_near("miner", n_iron["pos"])
+	var k1 = _place_near("smelter", (n_iron["pos"] as Vector2) + Vector2(-3.5, 0.5))
+	res["iron_line"] = d1 != null and k1 != null and _connect(d1, k1) and _connect(k1, hub)
+	var t1 := _run_until({"iron_ingot": 45}, 600.0)
+	await _press(ship_btn)
+	res["landfall"] = goal_i == 1
+	print("HARBOR landfall after %d s" % int(t1))
+	# Foothold: plates (rewire the kiln through a Press), a rods line, planks from a woodcutter
+	for bl in belts.duplicate():
+		if bl["la"] != null and bl["la"]["id"] == k1["id"]:
+			_remove_belt(bl)
+	var mid: Vector2 = ((k1["pos"] as Vector2) + (hub["pos"] as Vector2)) * 0.5
+	var p1 = _place_near("constructor", mid)
+	res["plates_line"] = p1 != null and _connect(k1, p1) and _connect(p1, hub)
+	var n_iron2 = null
+	for nd in nodes:
+		if nd["type"] == "ironsand" and not _node_drilled(nd) and (n_iron2 == null or (nd["pos"] as Vector2).distance_to(hub["pos"]) < (n_iron2["pos"] as Vector2).distance_to(hub["pos"])):
+			n_iron2 = nd
+	var d2 = _place_near("miner", n_iron2["pos"])
+	var k2 = _place_near("smelter", (n_iron2["pos"] as Vector2) + Vector2(3.5, 0.5))
+	var p2 = _place_near("constructor", (n_iron2["pos"] as Vector2) + Vector2(7.0, 0.5))
+	if p2 != null:
+		_select("building", p2, Vector3(p2["pos"].x, p2["y"] + 1.0, p2["pos"].y))
+		await _press(set_btn)   # a real tap on the switch: iron into rods
+		_deselect()
+	res["press_switched_to_rods"] = p2 != null and factory.state(p2)["set"] == "rods"
+	res["rods_line"] = d2 != null and k2 != null and p2 != null and _connect(d2, k2) and _connect(k2, p2) and _connect(p2, hub)
+	# a woodcutter's hut among trees near the start, a sawmill, planks to the lighthouse
+	var hut = null
+	var trees_sorted := placed.filter(func(e): return e["key"] == "tree")
+	trees_sorted.sort_custom(func(x, y): return (x["pos"] as Vector2).distance_to(hub["pos"]) < (y["pos"] as Vector2).distance_to(hub["pos"]))
+	for tr in trees_sorted.slice(0, 25):
+		var cnt := 0
+		for o in placed:
+			if o["key"] in ["tree", "palm"] and (o["pos"] as Vector2).distance_to(tr["pos"]) < 3.0:
+				cnt += 1
+		if cnt >= 5:
+			hut = _place_near("woodcutter", (tr["pos"] as Vector2) + Vector2(1.2, 0))
+			if hut != null and factory.trees_near(hut) >= 3:
+				break
+	var saw = _place_near("sawmill", (hut["pos"] as Vector2) + Vector2(3.5, 0.5)) if hut != null else null
+	res["wood_line"] = hut != null and saw != null and _connect(hut, saw) and _connect(saw, hub)
+	var t2 := _run_until({"iron_plate": 20, "iron_rod": 10, "plank": 20}, 900.0)
+	print("HARBOR foothold goods after %d s: %s" % [int(t2), {"plates": inv.get("iron_plate", 0), "rods": inv.get("iron_rod", 0), "planks": inv.get("plank", 0)}])
+	await _press(ship_btn)
+	res["foothold"] = goal_i == 2 and factory.unlocked.has("recipe:wire") and factory.unlocked.has("recipe:bricks")
+	# Harbor: copper into wire, clay into bricks, and more plates
+	var n_cu = _nearest_node("copper", hub["pos"])
+	var d3 = _place_near("miner", n_cu["pos"])
+	var k3 = _place_near("smelter", (n_cu["pos"] as Vector2) + Vector2(-3.5, 0.5))
+	var p3 = _place_near("constructor", (n_cu["pos"] as Vector2) + Vector2(-3.5, 4.0))
+	res["wire_line"] = d3 != null and k3 != null and p3 != null and _connect(d3, k3) and _connect(k3, p3) and _connect(p3, hub)
+	var n_clay = _nearest_node("clay", hub["pos"])
+	var d4 = _place_near("miner", n_clay["pos"])
+	var k4 = _place_near("smelter", (n_clay["pos"] as Vector2) + Vector2(-3.5, 0.5))
+	res["brick_line"] = d4 != null and k4 != null and _connect(d4, k4) and _connect(k4, hub)
+	var t3 := _run_until({"wire": 30, "brick": 20, "iron_plate": 30}, 1200.0)
+	print("HARBOR harbor goods after %d s: %s" % [int(t3), {"wire": inv.get("wire", 0), "bricks": inv.get("brick", 0), "plates": inv.get("iron_plate", 0)}])
+	await _press(ship_btn)
+	res["harbor"] = goal_i == 3
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("HARBORTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
 ## Corner fit: the slider saves the player's value; Auto really goes back to automatic.
 func _settings_test() -> void:
 	for i in range(5):
@@ -4675,9 +4896,11 @@ func _save_test(phase: String) -> void:
 		res["fresh_start"] = _first("hub") != null and _first("crate") != null and _first("smelter") == null
 		var tr = _first("tree")
 		_clear_nature(tr, false)
-		var mspot := _clear_spot(2.2)
-		var mi := _build_placed("miner", mspot - Vector2(1.5, 0), 0.0, gy(mspot.x, mspot.y), false)
-		var ki := _build_placed("smelter", mspot + Vector2(2.0, 0.5), 0.0, gy(mspot.x, mspot.y), false)
+		# a drill on the ironsand west of the start, feeding a kiln east of it
+		var nd0 = _nearest_node("ironsand", Vector2(20.5, 38.5))
+		var mspot: Vector2 = nd0["pos"]
+		var mi := _build_placed("miner", mspot, 0.0, gy(mspot.x, mspot.y), false)
+		var ki := _build_placed("smelter", mspot + Vector2(3.5, 0.5), 0.0, gy(mspot.x, mspot.y), false)
 		_start_belt()
 		belt_tool.draw_between(ports_of(mi)[0]["pos"], ports_of(ki)[0]["pos"])
 		belt_tool.build()
@@ -4685,9 +4908,11 @@ func _save_test(phase: String) -> void:
 		var bush = _first("bush")
 		_move_placed(bush, (bush["pos"] as Vector2) + Vector2(0.5, 0.25), 0.7, bush["y"])
 		target = Vector3(12.5, pad_y, 20.5)
+		_ff(50.0)   # long enough for the kiln to fill up and the belt to back up
 		_save_game()
 		var bl: Dictionary = belts[belts.size() - 1]
-		var expect := {"placed": placed.size(), "belts": belts.size(), "la": bl["la"]["id"] if bl["la"] != null else -1,
+		var expect := {"flow": bl["flow"].size(), "kin": factory.contents(ki).values().reduce(func(a, b): return a + b, 0),
+			"placed": placed.size(), "belts": belts.size(), "la": bl["la"]["id"] if bl["la"] != null else -1,
 			"lb": bl["lb"]["id"] if bl["lb"] != null else -1, "wood": inv.get("wood", 0), "bush": bush["id"],
 			"bx": bush["pos"].x, "bz": bush["pos"].y, "br": bush["rot"], "ids": placed.map(func(e): return e["id"])}
 		var f := FileAccess.open(exp_path, FileAccess.WRITE)
@@ -4705,6 +4930,11 @@ func _save_test(phase: String) -> void:
 		res["same_ids"] = same_ids
 		var bl2: Dictionary = belts[belts.size() - 1]
 		res["belt_links_back"] = bl2["la"] != null and bl2["la"]["id"] == int(ex["la"]) and bl2["lb"] != null and bl2["lb"]["id"] == int(ex["lb"])
+		res["items_in_flight_saved"] = _loaded_items == int(ex["flow"]) and int(ex["flow"]) > 0
+		if not res["items_in_flight_saved"]:
+			print("flight: loaded=", _loaded_items, " saved=", ex["flow"])
+		var ki2 = _entry_by_id(int(ex["lb"]))
+		res["machine_contents_saved"] = ki2 != null and factory.contents(ki2).values().reduce(func(a, b): return a + b, 0) == int(ex["kin"])
 		res["belt_on_ports"] = bl2["la"] != null and (bl2["a"] as Vector2).distance_to(ports_of(_entry_by_id(bl2["la"]["id"]))[0]["pos"]) < 0.001
 		res["stores_back"] = int(inv.get("wood", 0)) == int(ex["wood"]) and int(ex["wood"]) > 0
 		var bush2 = _entry_by_id(int(ex["bush"]))

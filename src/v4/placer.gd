@@ -191,6 +191,7 @@ func begin(k: String, edit_rec = null) -> void:
 		var hit: Vector3 = game._screen_to_ground(game.get_viewport().get_visible_rect().size * Vector2(0.5, 0.45))
 		raw = Vector2(hit.x, hit.z)
 		raw_rot = rot if rot != 0.0 else 0.0
+	_node_rings(key == "miner")
 	grid.visible = true
 	outline.visible = true
 	bar.visible = true
@@ -200,7 +201,40 @@ func begin(k: String, edit_rec = null) -> void:
 	_update()
 
 
+var _rings := []
+
+
+## While placing a drill, ring every node that's still free (coloured by what it gives).
+func _node_rings(on: bool) -> void:
+	for m in _rings:
+		m.queue_free()
+	_rings.clear()
+	if not on:
+		return
+	var cols := {"ironsand": Color("#b9b4e8"), "copper": Color("#f0a070"), "clay": Color("#e0a07a"), "stone": Color("#e8e4dc")}
+	for nd in game.nodes:
+		if game._node_drilled(nd):
+			continue
+		var m := MeshInstance3D.new()
+		var tm := TorusMesh.new()
+		tm.inner_radius = 0.62
+		tm.outer_radius = 0.72
+		tm.rings = 24
+		tm.ring_segments = 6
+		m.mesh = tm
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.albedo_color = cols.get(nd["type"], Color.WHITE)
+		m.material_override = mat
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var p: Vector2 = nd["pos"]
+		m.position = Vector3(p.x, game.gy(p.x, p.y) + 0.08, p.y)
+		game.world.add_child(m)
+		_rings.append(m)
+
+
 func cancel(notify: bool = true) -> void:
+	_node_rings(false)
 	if ghost:
 		ghost.queue_free()
 		ghost = null

@@ -787,6 +787,8 @@ func _validate() -> void:
 		var rec = o.get("rec")
 		if rec != null and ((a_link != null and rec["id"] == a_link["id"]) or (b_link != null and rec["id"] == b_link["id"])):
 			continue
+		if o.has("node") and _drill_node_of(a_link, o):
+			continue   # the node its drill stands on
 		for m in mine:
 			if game.placer.obb_overlap(m["pos"], m["half"], m["rot"], o["pos"], o["half"], o["rot"]):
 				state = 1
@@ -798,6 +800,13 @@ func _validate() -> void:
 	if not miss.is_empty():
 		state = 2
 		why = "Needs " + game.factory.cost_text(miss) + " more"
+
+
+func _drill_node_of(link, o: Dictionary) -> bool:
+	if link == null:
+		return false
+	var e = game._entry_by_id(link["id"])
+	return e != null and e["key"] == "miner" and (e["pos"] as Vector2).distance_to(o["pos"]) < 0.3
 
 
 func _draw_preview() -> void:
