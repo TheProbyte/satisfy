@@ -492,6 +492,8 @@ func _show_ports(on: bool) -> void:
 		var ports: Array = game.ports_of(e)
 		for i in range(ports.size()):
 			var pw: Dictionary = ports[i]
+			if game.port_taken(e, i):
+				continue   # only advertise ports a new belt can actually use
 			var col := Color("#5fd3a0") if pw["kind"] == "out" else Color("#7ab4ff")
 			var m := _ring(col, 0.16)
 			m.position = Vector3(pw["pos"].x, pw["y"] + 0.13, pw["pos"].y)
@@ -537,6 +539,8 @@ func _update() -> void:
 		preview.visible = false
 		marker_b.visible = false
 		hint.text = "Slide to where the belt starts, then tap Next" if sp == null else "Starts at a machine output"
+		if sp == null and _near_taken(a_raw, "out"):
+			hint.text = "That output already has a belt - tap the belt to remove it first"
 		next_btn.get_meta("icon").queue_redraw()
 		return
 	# end
@@ -782,3 +786,12 @@ func _ic_back(ci: Control, c: Vector2, r: float) -> void:
 	var col := Color("#3d6a6a")
 	ci.draw_line(c + Vector2(r * 0.6, 0), c + Vector2(-r * 0.4, 0), col, r * 0.26, true)
 	ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-r * 0.85, 0), c + Vector2(-r * 0.2, -r * 0.55), c + Vector2(-r * 0.2, r * 0.55)]), col)
+
+
+func _near_taken(p: Vector2, want: String) -> bool:
+	for e in game.placed:
+		var ports: Array = game.ports_of(e)
+		for i in range(ports.size()):
+			if ports[i]["kind"] == want and game.port_taken(e, i) and (ports[i]["pos"] as Vector2).distance_to(p) < SNAP_PORT:
+				return true
+	return false

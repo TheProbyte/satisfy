@@ -181,10 +181,10 @@ func _ready() -> void:
 				_move_placed(e, Vector2(9, 7), 0.0, pad_y)
 	if _args.has("drawshot"):
 		_start_belt()
-		belt_tool.a_raw = Vector2(11.5, 13.0)
+		belt_tool.a_raw = Vector2(16.5, 12.5)
 		belt_tool._update()
 		belt_tool.next_or_build()
-		belt_tool.b_raw = Vector2(14.4, 8.2)
+		belt_tool.b_raw = Vector2(15.1, 6.0)
 		belt_tool._update()
 	if _args.has("buildshot"):
 		_build_shot()
@@ -1812,7 +1812,8 @@ func _reroute_belt(bl: Dictionary) -> void:
 			bl["b"] = B["pos"]
 			bl["db"] = -(B["dir"] as Vector2)
 			bl["yb"] = B["y"]
-	var r := BeltSys.route(self, bl["a"], bl["da"], bl["ya"], bl["b"], bl["db"], bl["yb"], bl.get("square", true), bl["lb"] != null)
+	# a loose end keeps the heading it was built with (so belts chained from it stay smooth)
+	var r := BeltSys.route(self, bl["a"], bl["da"], bl["ya"], bl["b"], bl["db"], bl["yb"], bl.get("square", true), true)
 	bl["db"] = r["db"]
 	_belt_geometry(bl, r["pts"])
 
@@ -2459,6 +2460,12 @@ func _belt_test() -> void:
 	res["no_grass_new"] = occ_img.get_pixel(9 * OCC_RES, 7 * OCC_RES).r > 0.5
 	# 4) pinch while drawing a belt leaves the end where it was
 	_start_belt()
+	var free_ports := 0
+	for e in placed:
+		for i in range(ports_of(e).size()):
+			if not port_taken(e, i):
+				free_ports += 1
+	res["rings_only_free_ports"] = belt_tool.port_markers.size() == free_ports and free_ports == 3
 	belt_tool.a_raw = Vector2(13.75, 10.5)
 	belt_tool._update()
 	var a0: Vector2 = belt_tool.a

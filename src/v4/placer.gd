@@ -28,7 +28,7 @@ const PORTS := {
 	"smelter": [{"p": Vector2(-1, 0.15), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(1, 0.25), "d": Vector2(1, 0), "k": "out"}],
 	"constructor": [{"p": Vector2(-1, -0.1), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(1, 0.65), "d": Vector2(1, 0), "k": "out"}],
 	"hub": [{"p": Vector2(-1.5, -0.5), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(0.2, 1.5), "d": Vector2(0, 1), "k": "in"},
-		{"p": Vector2(1.5, -0.7), "d": Vector2(1, 0), "k": "in"}, {"p": Vector2(1.5, 0.0), "d": Vector2(1, 0), "k": "in"},
+		{"p": Vector2(1.5, -0.95), "d": Vector2(1, 0), "k": "in"}, {"p": Vector2(1.5, 0.05), "d": Vector2(1, 0), "k": "in"},
 		{"p": Vector2(0.7, -1.5), "d": Vector2(0, -1), "k": "in"}],
 }
 const SNAPS := ["Grid", "Free"]
