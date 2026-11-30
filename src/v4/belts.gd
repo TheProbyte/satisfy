@@ -385,7 +385,7 @@ static func obstacles_for(pts: Array) -> Array:
 # from an input draws backwards. Loose belt ends work as starts, so a line can
 # be continued. Two fingers always move the camera and never draw.
 # ---------------------------------------------------------------------------
-const HANDLE_PX := 30.0      # how close (screen px) a touch must be to grab an end
+const HANDLE_PX := 34.0      # how close (screen px) a touch must be to grab an end
 const FINGER_PX := 24.0      # ports latch from at least this far on screen, at any zoom
 
 var game
@@ -936,12 +936,23 @@ func _tap(screen: Vector2) -> void:
 		game._toast("That output already has a belt - tap the belt to remove it first")
 
 
+## A free port (or loose belt end) under the finger, other than the ones this
+## preview is already plugged into (a near-miss on a handle must not redraw).
 func _on_free_port(screen: Vector2) -> bool:
 	var g = _ground(screen)
 	if g == null:
 		return false
 	var sa := _snap_end(g, "a")
-	return sa["link"] != null or sa["from"] != null or _snap_end(g, "b")["link"] != null
+	if sa["from"] != null and sa["from"] != a_from:
+		return true
+	if sa["link"] != null and not _same_link(sa["link"], a_link):
+		return true
+	var sb := _snap_end(g, "b")
+	return sb["link"] != null and not _same_link(sb["link"], b_link)
+
+
+static func _same_link(x, y) -> bool:
+	return x != null and y != null and x["id"] == y["id"] and x["port"] == y["port"]
 
 
 func _near_preview(screen: Vector2) -> bool:

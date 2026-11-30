@@ -2515,6 +2515,16 @@ func _belt_test() -> void:
 	await _touch_ev(1, hb3 + Vector2(90, -60), false)
 	await _touch_ev(0, hb3 + Vector2(-70, 40), false)
 	res["pinch_keeps_belt_end"] = belt_tool.phase == "edit" and belt_tool.b_link != null and belt_tool.b.distance_to(p_in["pos"]) < 0.001
+	# a near-miss just outside a plugged-in end pans the view; it never throws the preview away
+	dist = 14.0
+	for i in range(40):
+		await get_tree().process_frame
+	var hb4 = belt_tool._end_screen("b")
+	var miss: Vector2 = hb4 + Vector2(-(BeltSys.HANDLE_PX + 6.0), 0)
+	await _touch_ev(0, miss, true)
+	await _drag_ev([[0, miss, miss + Vector2(-40, -30)]])
+	await _touch_ev(0, miss + Vector2(-40, -30), false)
+	res["near_miss_keeps_preview"] = belt_tool.phase == "edit" and belt_tool.a_link != null and belt_tool.a.distance_to(p_out["pos"]) < 0.001 and belt_tool.b_link != null and belt_tool.b.distance_to(p_in["pos"]) < 0.001
 	# the check builds it, plugged in at both ends
 	belt_tool.build()
 	var built: Dictionary = belts[belts.size() - 1]
