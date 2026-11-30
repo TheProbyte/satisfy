@@ -602,6 +602,26 @@ static func ore(parent: Node3D, at: Vector3, kind: String) -> Dictionary:
 	return _rec(n)
 
 
+## Foundation platform (size s): sits on the ground, top at FOUND_TOP.
+const FOUND_TOP := 0.16
+
+
+static func foundation(parent: Node3D, at: Vector3, s: int) -> Dictionary:
+	var n := _node(parent, at)
+	var k := _kit(-0.2)
+	k.ao_floor = 0.55
+	var c := Vector3(s * 0.5, 0, s * 0.5)
+	k.box(c - Vector3(0, 0.22, 0), Vector3(s, 0.3, s), STONE_D, STONEY, 0.02)
+	k.box(c + Vector3(0, 0.08, 0), Vector3(s - 0.04, 0.08, s - 0.04), Color("#e3d9c6"), STONEY, 0.03)
+	# soft plank inset on top so platforms read as a buildable surface
+	k.box(c + Vector3(0, 0.155, 0), Vector3(s - 0.16, 0.01, s - 0.16), WOOD, PLANKS, 0.0)
+	for cx in [0.06, s - 0.06]:
+		for cz in [0.06, s - 0.06]:
+			k.box(Vector3(cx, 0.1, cz), Vector3(0.1, 0.07, 0.1), BRASS, BRASSY, 0.02)
+	k.commit(n)
+	return _rec(n)
+
+
 # --- conveyors ---------------------------------------------------------------
 const BELT := Color("#4a5660")
 const RAIL := Color("#9a6c46")

@@ -8,14 +8,22 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.5 Cozy Lab (portrait)
+## Current build: v0.6 Cozy Lab (portrait)
 
 The APK opens a **Cozy Lab** diorama that sets the new art direction: soft, painterly 3D in the
 spirit of cozy builders. Smooth rounded shapes, warm golden light with soft shadows, lush
 swaying grass and flowers, a sea that runs to the horizon under a real sky, no pixel jitter.
 
-**Camera:** one finger drags to pan (it glides). With two fingers: **twist to rotate** all the way
-around, **pinch to zoom**, and **slide up/down together to tilt** (top-down to low).
+**Camera:** one finger drags to pan (it glides). Two fingers: **twist to rotate**, **pinch to zoom**,
+**move together to pan**. The slim slider at the lower right **tilts** (top-down to low), so
+rotating never changes the perspective by accident.
+
+**Building:** pick a card, then the ghost appears. Drag anywhere to slide it (like a trackpad, so your
+finger never hides it) or tap to jump it. Spin it with the round handle beside it or the rotate
+buttons. **Snap** cycles Fine (quarter tiles, 15 degrees) / Tile (whole tiles, 90 degrees) / Free. Nothing is
+built until you press the check. **Foundations** (Logistics tab) click edge-to-edge onto each other, and
+anything placed on a foundation snaps to its grid, height and rotation. Tap something you built to
+move, rotate or remove it.
 
 **Floating controls:** goal card top-left; time (Morning, Noon, Sunset, Night, Cycle) and sky
 (Clear, Rain, Mist, Storm) buttons top-right; five round category buttons at the bottom.

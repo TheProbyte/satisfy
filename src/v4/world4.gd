@@ -87,9 +87,9 @@ static func build(parent: Node3D, elev: PackedFloat32Array, n: int, heights: Ima
 	wm.set_shader_parameter("hmap", tex)
 	wm.set_shader_parameter("N", float(n))
 	var plane := PlaneMesh.new()
-	plane.size = Vector2(700, 700)
-	plane.subdivide_width = 8
-	plane.subdivide_depth = 8
+	plane.size = Vector2(4000, 4000)
+	plane.subdivide_width = 24
+	plane.subdivide_depth = 24
 	var water := MeshInstance3D.new()
 	water.mesh = plane
 	water.material_override = wm

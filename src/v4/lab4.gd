@@ -72,9 +72,6 @@ var moved := {}
 var two_prev := []
 
 # building demo
-var placing := ""
-var ghost: Node3D
-var ghost_cell := Vector2i(-1, -1)
 
 # ui
 var ui: Control
@@ -90,7 +87,6 @@ var drawer_tween: Tween
 var thumbs := []
 var toast: Label
 var toast_t := 0.0
-var place_bar: Control
 
 
 func _ready() -> void:
@@ -111,7 +107,11 @@ func _ready() -> void:
 	_set_progress(0.2, "Filling the sea")
 	await get_tree().process_frame
 	await _place_content()
+	_register_static()
 	_build_ui()
+	placer = preload("res://src/v4/placer.gd").new()
+	add_child(placer)
+	placer.setup(self)
 	_set_progress(0.95, "Warming up")
 	# let every shader compile behind the loading screen
 	for i in range(6):
@@ -119,6 +119,7 @@ func _ready() -> void:
 	print("PROFILE boot_ms=%d safe=%s" % [Time.get_ticks_msec() - t0, safe_mode])
 	if _args.has("view"):
 		view = float(_args["view"])
+		view_slider.set_value_no_signal(view)
 	if _args.has("yaw"):
 		yaw = deg_to_rad(float(_args["yaw"]))
 	if _args.has("dist"):
@@ -148,11 +149,14 @@ func _ready() -> void:
 		_open_drawer(_args["drawer"])
 	if _args.has("ghost"):
 		_start_placing(_args["ghost"])
-		_move_ghost(Vector2i(13, 10))
 	if _args.has("drawertest"):
 		_drawer_test()
 	if _args.has("gesturetest"):
 		_gesture_test()
+	if _args.has("placetest"):
+		_place_test()
+	if _args.has("buildshot"):
+		_build_shot()
 	if _args.has("shot"):
 		_shot(float(_args.get("after", "2")), _args["shot"])
 
@@ -336,7 +340,7 @@ func _build_scene() -> void:
 	cam = Camera3D.new()
 	cam.fov = 32.0
 	cam.near = 0.2
-	cam.far = 400.0
+	cam.far = 2500.0
 	world.add_child(cam)
 	cam.current = true
 	var w := W4.build(world, elev, N, heights)
@@ -674,7 +678,7 @@ func _process(dt: float) -> void:
 
 
 func _pitch_for(v: float) -> float:
-	return deg_to_rad(lerpf(16.0, 64.0, v))
+	return deg_to_rad(lerpf(10.0, 64.0, v))
 
 
 func _update_camera(dt: float) -> void:
@@ -722,12 +726,15 @@ func _update_sky() -> void:
 	if sky_dirty:
 		sky_mat.sky_top_color = top
 		sky_mat.sky_horizon_color = hor
+		# below the horizon matches the hazy far sea, so sea and sky meet softly
 		sky_mat.ground_horizon_color = hor
-		sky_mat.ground_bottom_color = hor.darkened(0.3)
+		sky_mat.ground_bottom_color = hor
+		sky_mat.sky_curve = 0.12
 	env.ambient_light_energy = lerpf(0.55, 0.75, day) * (1.0 - golden * 0.25)
 	env.fog_light_color = hor
 	env.fog_density = 0.0025 + mist * 0.03 + rain * 0.008
 	env.fog_aerial_perspective = 0.15 + mist * 0.45
+	lights = lights.filter(func(L): return is_instance_valid(L["halo"]))
 	for L in lights:
 		var e: float = night
 		if L.get("always", false):
@@ -834,6 +841,7 @@ func _update_life(dt: float) -> void:
 
 
 func _update_puffs(dt: float) -> void:
+	emitters = emitters.filter(func(e): return not (e[0] is Object) or is_instance_valid(e[0]))
 	for src in emitters:
 		src[2] -= dt
 		if src[2] <= 0.0:
@@ -846,7 +854,8 @@ func _update_puffs(dt: float) -> void:
 			s.pixel_size = 0.006
 			s.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			world.add_child(s)
-			puffs.append({"s": s, "p": src[0], "age": 0.0, "smoke": src[1], "life": 3.2 if src[1] else 1.6})
+			var sp0: Vector3 = (src[0] as Node3D).global_position if src[0] is Node3D else src[0]
+			puffs.append({"s": s, "p": sp0, "age": 0.0, "smoke": src[1], "life": 3.2 if src[1] else 1.6})
 	var keep := []
 	for p in puffs:
 		p["age"] += dt
@@ -1011,6 +1020,52 @@ func _build_ui() -> void:
 		b.set_meta("cap", cap)
 		tr.add_child(col)
 
+	# perspective slider (lower right, above the dock)
+	var sc := VBoxContainer.new()
+	sc.anchor_left = 1.0
+	sc.anchor_right = 1.0
+	sc.anchor_top = 1.0
+	sc.anchor_bottom = 1.0
+	sc.offset_left = -38
+	sc.offset_right = -8
+	sc.offset_top = -300
+	sc.offset_bottom = -92
+	sc.add_theme_constant_override("separation", 2)
+	ui.add_child(sc)
+	view_slider_box = sc
+	var top_ic := Control.new()
+	top_ic.custom_minimum_size = Vector2(30, 16)
+	top_ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_ic.draw.connect(func(): _icon_eye(top_ic, Vector2(15, 8), true))
+	sc.add_child(top_ic)
+	var slider := VSlider.new()
+	slider.min_value = 0.0
+	slider.max_value = 1.0
+	slider.step = 0.0
+	slider.value = view
+	slider.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	slider.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	slider.focus_mode = Control.FOCUS_NONE
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color(1, 1, 1, 0.5)
+	track.set_corner_radius_all(3)
+	track.content_margin_left = 3
+	track.content_margin_right = 3
+	slider.add_theme_stylebox_override("slider", track)
+	slider.add_theme_stylebox_override("grabber_area", StyleBoxEmpty.new())
+	slider.add_theme_stylebox_override("grabber_area_highlight", StyleBoxEmpty.new())
+	var knob := _knob_texture()
+	slider.add_theme_icon_override("grabber", knob)
+	slider.add_theme_icon_override("grabber_highlight", knob)
+	slider.value_changed.connect(func(v: float): view = v)
+	sc.add_child(slider)
+	view_slider = slider
+	var low_ic := Control.new()
+	low_ic.custom_minimum_size = Vector2(30, 16)
+	low_ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	low_ic.draw.connect(func(): _icon_eye(low_ic, Vector2(15, 8), false))
+	sc.add_child(low_ic)
+
 	# toast
 	toast = _label("", 12, Color("#2f6f6a"), true)
 	toast.anchor_left = 0.5
@@ -1044,37 +1099,8 @@ func _build_ui() -> void:
 	drawer_row.add_theme_constant_override("separation", 8)
 	scroll.add_child(drawer_row)
 
-	# placement hint bar
-	place_bar = HBoxContainer.new()
-	place_bar.anchor_top = 1.0
-	place_bar.anchor_bottom = 1.0
-	place_bar.anchor_left = 0.5
-	place_bar.anchor_right = 0.5
-	place_bar.offset_left = -140
-	place_bar.offset_right = 140
-	place_bar.offset_top = -122
-	place_bar.offset_bottom = -88
-	place_bar.alignment = BoxContainer.ALIGNMENT_CENTER
-	place_bar.visible = false
-	ui.add_child(place_bar)
-	var hint := PanelContainer.new()
-	hint.add_theme_stylebox_override("panel", _soft(Color(1, 1, 1, 0.8), 14))
-	hint.add_child(_label("Drag to move, lift to build", 11))
-	place_bar.add_child(hint)
-	var cancel := Button.new()
-	cancel.text = "Cancel"
-	cancel.focus_mode = Control.FOCUS_NONE
-	cancel.add_theme_font_override("font", font_b)
-	cancel.add_theme_font_size_override("font_size", 11)
-	cancel.add_theme_color_override("font_color", Color("#b0504a"))
-	cancel.add_theme_stylebox_override("normal", _soft(Color(1, 1, 1, 0.85), 14))
-	cancel.add_theme_stylebox_override("hover", _soft(Color(1, 1, 1, 0.95), 14))
-	cancel.add_theme_stylebox_override("pressed", _soft(Color("#f6e0dc"), 14))
-	cancel.pressed.connect(_stop_placing)
-	place_bar.add_child(cancel)
-
 	# dock (bottom): floating round category buttons
-	var dock := HBoxContainer.new()
+	dock = HBoxContainer.new()
 	dock.anchor_top = 1.0
 	dock.anchor_bottom = 1.0
 	dock.anchor_right = 1.0
@@ -1334,9 +1360,9 @@ func _refresh_chips() -> void:
 const CATALOG := {
 	"extract": [["miner", "Pump Drill", 5], ["harvester", "Kelp Raft", 6]],
 	"process": [["smelter", "Stone Kiln", 10], ["constructor", "Press Works", 20]],
-	"logistics": [["lamp", "Lamp Post", 2], ["laundry", "Washing Line", 1]],
+	"logistics": [["foundation", "Foundation", 2], ["foundation2", "Big Foundation", 6], ["lamp", "Lamp Post", 2]],
 	"power": [["", "Tide Mill", 0], ["", "Steam Pipe", 0]],
-	"decor": [["palm", "Palm", 0], ["bush", "Flower Bush", 0], ["rock", "Boulder", 0]],
+	"decor": [["palm", "Palm", 0], ["bush", "Flower Bush", 0], ["rock", "Boulder", 0], ["laundry", "Washing Line", 1]],
 }
 
 
@@ -1396,11 +1422,13 @@ func _build_prop(key: String, parent: Node3D) -> Dictionary:
 		"palm": return P4.palm(parent, Vector3.ZERO, randi() % 3)
 		"bush": return P4.bush(parent, Vector3.ZERO, randi() % 3)
 		"rock": return P4.rock(parent, Vector3.ZERO, randi() % 3)
+		"foundation": return P4.foundation(parent, Vector3.ZERO, 1)
+		"foundation2": return P4.foundation(parent, Vector3.ZERO, 2)
 	return {}
 
 
 func _size_of(key: String) -> int:
-	return 2 if key in ["smelter", "constructor", "laundry"] else 1
+	return 2 if key in ["smelter", "constructor", "laundry", "foundation2"] else 1
 
 
 func _card(card: Array) -> Control:
@@ -1473,93 +1501,112 @@ func _toast(s: String) -> void:
 
 
 # ======================================================================
-# Drag-and-pop building
+# Placed buildings (move / rotate / remove) and the obstacle map
 # ======================================================================
-func _start_placing(key: String) -> void:
-	_close_drawer()
-	_stop_placing()
-	placing = key
-	ghost = Node3D.new()
-	world.add_child(ghost)
-	var inner := Node3D.new()
-	ghost.add_child(inner)
-	_build_prop(key, inner)
-	var gm := StandardMaterial3D.new()
-	gm.albedo_color = Color(0.75, 1.0, 0.9, 0.5)
-	gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	gm.emission_enabled = true
-	gm.emission = Color(0.3, 0.6, 0.5)
-	var stack: Array = [inner]
-	while not stack.is_empty():
-		var nd: Node = stack.pop_back()
-		stack.append_array(nd.get_children())
-		if nd is MeshInstance3D:
-			(nd as MeshInstance3D).material_override = gm
-			(nd as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var s := float(_size_of(key))
-	inner.position = -Vector3(s * 0.5, 0, s * 0.5)
-	var c := _screen_to_cell(get_viewport().get_visible_rect().size * 0.5)
-	_move_ghost(c)
-	place_bar.visible = true
+var placer
+var obstacles := []   # {pos: Vector2, half: Vector2, rot, kind, top, rec?, static?}
+var placed := []      # {key, pos, rot, y, pivot, obstacle}
+var dock: Control
+var view_slider: VSlider
+var view_slider_box: Control
 
 
-func _stop_placing() -> void:
-	placing = ""
-	if ghost:
-		ghost.queue_free()
-		ghost = null
-	if place_bar:
-		place_bar.visible = false
+func _register_static() -> void:
+	# Pre-built factory pieces block placement (and can be snapped against).
+	var rects := [[Vector2(13.5, 6.5), Vector2(1.5, 1.5)], [Vector2(9, 9), Vector2(1, 1)], [Vector2(9, 12), Vector2(1, 1)],
+		[Vector2(5.5, 8.5), Vector2(0.5, 0.5)], [Vector2(5.5, 11.5), Vector2(0.5, 0.5)], [Vector2(6.5, 5.5), Vector2(0.4, 0.4)],
+		[Vector2(5.5, 13.5), Vector2(0.4, 0.4)], [Vector2(10.0, 5.5), Vector2(0.9, 0.25)]]
+	for p in [Vector2(11, 10), Vector2(7, 6), Vector2(15, 9), Vector2(14.6, 12.6)]:
+		rects.append([p + Vector2(0.55, 0.5), Vector2(0.2, 0.2)])
+	for c in blocked.keys():
+		rects.append([Vector2(c) + Vector2(0.5, 0.5), Vector2(0.5, 0.5)])
+	for r in rects:
+		obstacles.append({"pos": r[0], "half": r[1], "rot": 0.0, "kind": "static", "top": pad_y, "static": true})
 
 
-func _screen_to_cell(p: Vector2) -> Vector2i:
-	var o := cam.project_ray_origin(p)
-	var d := cam.project_ray_normal(p)
-	if absf(d.y) < 1e-4:
-		return ghost_cell
-	var k := (pad_y - o.y) / d.y
-	var hit := o + d * k
-	return Vector2i(int(floor(hit.x)), int(floor(hit.z)))
-
-
-func _move_ghost(c: Vector2i) -> void:
-	if ghost == null:
-		return
-	ghost_cell = c
-	var s := float(_size_of(placing))
-	var p := Vector3(c.x + s * 0.5, gy(c.x + s * 0.5, c.y + s * 0.5), c.y + s * 0.5)
-	ghost.position = p
-	ghost.position.y += 0.05 + sin(t * 6.0) * 0.02
-
-
-func _place_here() -> void:
-	if ghost == null:
-		return
-	var key := placing
-	var c := ghost_cell
-	_stop_placing()
-	var s := float(_size_of(key))
+func _build_placed(key: String, pos: Vector2, rot: float, y: float, pop: bool) -> Dictionary:
+	var f: Array = placer.FOOT[key]
 	var pivot := Node3D.new()
-	pivot.position = Vector3(c.x + s * 0.5, gy(c.x + s * 0.5, c.y + s * 0.5), c.y + s * 0.5)
+	pivot.position = Vector3(pos.x, y, pos.y)
+	pivot.rotation.y = -rot
 	world.add_child(pivot)
 	var inner := Node3D.new()
-	inner.position = -Vector3(s * 0.5, 0, s * 0.5)
+	inner.position = -Vector3(f[1].x, 0, f[1].y)
 	pivot.add_child(inner)
 	var rec := _build_prop(key, inner)
 	if not rec.is_empty():
-		# re-base lights/emitters/animation bases into world space
-		for L in rec["lights"]:
-			L["pos"] = pivot.position + inner.position + L["pos"]
-		for i in range(rec["smoke"].size()):
-			rec["smoke"][i] = pivot.position + inner.position + rec["smoke"][i]
-		for i in range(rec["steam"].size()):
-			rec["steam"][i] = pivot.position + inner.position + rec["steam"][i]
-		_keep(rec)
+		_keep_local(rec)
+	var is_found := key.begins_with("foundation")
+	var entry := {"key": key, "pos": pos, "rot": rot, "y": y, "pivot": pivot}
+	var ob := {"pos": pos, "half": f[0] * 0.5, "rot": rot, "kind": "foundation" if is_found else "building",
+		"top": y + P4.FOUND_TOP, "rec": entry}
+	entry["obstacle"] = ob
+	obstacles.append(ob)
+	placed.append(entry)
+	if pop:
+		_pop(pivot, maxf(f[0].x, f[0].y))
+	return entry
+
+
+func _remove_placed(entry: Dictionary, puff: bool) -> void:
+	obstacles.erase(entry["obstacle"])
+	placed.erase(entry)
+	var pv: Node3D = entry["pivot"]
+	if puff:
+		_dust(pv.position, 0.6)
+		var tw := create_tween()
+		tw.tween_property(pv, "scale", Vector3(1.1, 0.02, 1.1), 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+		tw.tween_callback(pv.queue_free)
+	else:
+		pv.queue_free()
+
+
+## Like _keep(), but glows and smoke ride along with the object's node.
+func _keep_local(rec: Dictionary) -> void:
+	var root: Node3D = rec["node"]
+	anims.append_array(rec["anim"])
+	for L in rec["lights"]:
+		var col: Color = L["col"]
+		var sz: float = L.get("size", 1.0)
+		var halo := MeshInstance3D.new()
+		var q := QuadMesh.new()
+		q.size = Vector2(0.5, 0.5) * sz
+		halo.mesh = q
+		halo.material_override = _glow_mat(col, true)
+		halo.position = L["pos"]
+		halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(halo)
+		var pool := MeshInstance3D.new()
+		var q2 := QuadMesh.new()
+		q2.size = Vector2(1.6, 1.6) * sz
+		q2.orientation = PlaneMesh.FACE_Y
+		pool.mesh = q2
+		pool.material_override = _glow_mat(col, false)
+		var lp: Vector3 = L["pos"]
+		pool.position = Vector3(lp.x, 0.03, lp.z)
+		pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(pool)
+		L["halo"] = halo
+		L["pool"] = pool
+		lights.append(L)
+	for key in ["smoke", "steam"]:
+		for p in rec[key]:
+			var m := Node3D.new()
+			m.position = p
+			root.add_child(m)
+			emitters.append([m, key == "smoke", randf()])
+
+
+func _pop(pivot: Node3D, s: float) -> void:
 	pivot.scale = Vector3(0.5, 0.02, 0.5)
 	var tw := create_tween()
 	tw.tween_property(pivot, "scale", Vector3(1.08, 1.2, 1.08), 0.2).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tw.tween_property(pivot, "scale", Vector3(0.96, 0.92, 0.96), 0.12).set_trans(Tween.TRANS_SINE)
 	tw.tween_property(pivot, "scale", Vector3.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_dust(pivot.position, s * 0.45)
+
+
+func _dust(at: Vector3, r: float) -> void:
 	for i in range(10):
 		var a := i * TAU / 10.0
 		var sp := Sprite3D.new()
@@ -1569,14 +1616,50 @@ func _place_here() -> void:
 		sp.transparent = true
 		sp.pixel_size = 0.007
 		sp.modulate = Color(0.95, 0.92, 0.85, 0.8)
-		sp.position = pivot.position + Vector3(cos(a), 0.05, sin(a)) * (s * 0.45)
+		sp.position = at + Vector3(cos(a) * r, 0.05, sin(a) * r)
 		world.add_child(sp)
 		var dt2 := create_tween().set_parallel(true)
 		dt2.tween_property(sp, "position", sp.position + Vector3(cos(a), 0.25, sin(a)) * 0.5, 0.6).set_ease(Tween.EASE_OUT)
 		dt2.tween_property(sp, "modulate:a", 0.0, 0.6)
 		dt2.tween_property(sp, "pixel_size", 0.013, 0.6)
 		dt2.chain().tween_callback(sp.queue_free)
-	_toast("Built!")
+
+
+func _start_placing(key: String) -> void:
+	_close_drawer()
+	_placing_changed(true)
+	placer.begin(key)
+
+
+func _placing_changed(on: bool) -> void:
+	if dock:
+		dock.visible = not on
+
+
+## Ray from the screen to the ground (refined twice against real terrain height).
+func _screen_to_ground(p: Vector2) -> Vector3:
+	var o := cam.project_ray_origin(p)
+	var d := cam.project_ray_normal(p)
+	if absf(d.y) < 1e-4:
+		return Vector3(cur_target.x, pad_y, cur_target.z)
+	var h := pad_y
+	var hit := o
+	for i in range(3):
+		var k := (h - o.y) / d.y
+		hit = o + d * k
+		h = gy(hit.x, hit.z)
+	return hit
+
+
+func _placed_at(screen: Vector2) -> Variant:
+	var hit := _screen_to_ground(screen)
+	var g := Vector2(hit.x, hit.z)
+	for i in range(placed.size() - 1, -1, -1):
+		var e: Dictionary = placed[i]
+		var ob: Dictionary = e["obstacle"]
+		if placer._point_in(g, ob):
+			return e
+	return null
 
 
 # ======================================================================
@@ -1603,30 +1686,37 @@ func _pan_by(screen_delta: Vector2) -> Vector3:
 func _unhandled_input(ev: InputEvent) -> void:
 	if not loaded:
 		return
+	var placing_now: bool = placer != null and placer.active
 	if ev is InputEventScreenTouch:
 		if ev.pressed:
 			touches[ev.index] = ev.position
 			moved[ev.index] = 0.0
 			pan_vel = Vector3.ZERO
 			two_prev = []
-			if placing != "" and touches.size() == 1:
-				_move_ghost(_screen_to_cell(ev.position))
+			if placing_now and touches.size() == 1:
+				placer.touch_down(ev.position)
 		else:
 			var was_single := touches.size() == 1
 			var tap: bool = was_single and moved.get(ev.index, 0.0) < 8.0
 			touches.erase(ev.index)
 			moved.erase(ev.index)
 			two_prev = []
-			if was_single and placing != "":
-				_move_ghost(_screen_to_cell(ev.position))
-				_place_here()
+			if placing_now:
+				if was_single:
+					placer.touch_up(ev.position)
 			elif tap and drawer_open != "":
 				_close_drawer()
+			elif tap:
+				var e = _placed_at(ev.position)
+				if e != null:
+					_placing_changed(true)
+					placer.begin(e["key"], e)
 	elif ev is InputEventScreenDrag:
 		var prev: Vector2 = touches.get(ev.index, ev.position)
 		touches[ev.index] = ev.position
 		moved[ev.index] = moved.get(ev.index, 0.0) + ev.relative.length()
 		if touches.size() >= 2:
+			# two fingers: twist turns, pinch zooms, moving together pans
 			var ps: Array = touches.values()
 			var a: Vector2 = ps[0]
 			var b2: Vector2 = ps[1]
@@ -1638,13 +1728,10 @@ func _unhandled_input(ev: InputEvent) -> void:
 				if v0.length() > 4.0 and v1.length() > 4.0:
 					yaw += v0.angle_to(v1)
 					dist *= v0.length() / v1.length()
-				# both fingers sliding up/down together tilts the camera
-				# (pinch and twist move the midpoint very little, so they don't tilt)
-				var mid_d := (a + b2) * 0.5 - (pa + pb) * 0.5
-				view = clampf(view + mid_d.y * 0.006, 0.0, 1.0)
+				target += _pan_by((a + b2) * 0.5 - (pa + pb) * 0.5)
 			two_prev = [a, b2]
-		elif placing != "":
-			_move_ghost(_screen_to_cell(ev.position))
+		elif placing_now:
+			placer.touch_drag(ev.position, ev.position - prev)
 		else:
 			var d := _pan_by(ev.position - prev)
 			target += d
@@ -1710,14 +1797,18 @@ func _gesture_test() -> void:
 	await get_tree().process_frame
 	var res := {}
 	var c := Vector2(180, 330)
-	# two fingers slide down together -> tilt
+	# two fingers sliding together pan the camera and never change the tilt
 	var v0 := view
+	var tp0 := target
 	await _touch_ev(0, c + Vector2(-40, 0), true)
 	await _touch_ev(1, c + Vector2(40, 0), true)
 	await _drag_ev([[0, c + Vector2(-40, 0), c + Vector2(-40, 60)], [1, c + Vector2(40, 0), c + Vector2(40, 60)]])
 	await _touch_ev(1, c + Vector2(40, 60), false)
 	await _touch_ev(0, c + Vector2(-40, 60), false)
-	res["tilt"] = absf(view - v0) > 0.1
+	res["two_finger_pan_no_tilt"] = absf(view - v0) < 0.001 and target.distance_to(tp0) > 0.3
+	# the slider is what tilts now
+	view_slider.value = 0.1
+	res["slider_tilts"] = absf(view - 0.1) < 0.001
 	# twist
 	var y0 := yaw
 	await _touch_ev(0, c + Vector2(-50, 0), true)
@@ -1745,3 +1836,104 @@ func _gesture_test() -> void:
 		ok = ok and res[k]
 	print("GESTURETEST ", res, " ", "PASS" if ok else "FAIL")
 	get_tree().quit()
+
+
+func _find_free(size: Vector2) -> Vector2:
+	for j in range(4, 20):
+		for i in range(4, 20):
+			var p := Vector2(i + size.x * 0.5, j + size.y * 0.5)
+			placer.raw = p
+			placer._update()
+			if placer.valid and placer.pos.distance_to(p) < 0.01:
+				return p
+	return Vector2(-1, -1)
+
+
+func _place_test() -> void:
+	await get_tree().process_frame
+	var res := {}
+	# 1) a foundation somewhere free
+	_start_placing("foundation")
+	var spot := _find_free(Vector2(3, 1))
+	res["found_spot"] = spot.x > 0
+	placer.raw = spot
+	placer._update()
+	var f1: Vector2 = placer.pos
+	placer.confirm()
+	res["placed_1"] = placed.size() == 1
+	# 2) second foundation dropped near the first's east edge clicks into the slot
+	_start_placing("foundation")
+	placer.raw = f1 + Vector2(1.15, 0.2)
+	placer._update()
+	res["edge_snap"] = placer.pos.distance_to(f1 + Vector2(1, 0)) < 0.01
+	placer.confirm()
+	res["placed_2"] = placed.size() == 2
+	# 3) a lamp on the first foundation sits on its top and uses its grid
+	_start_placing("lamp")
+	placer.raw = f1 + Vector2(0.1, 0.05)
+	placer._update()
+	res["on_foundation"] = placer.on_foundation != null and absf(placer.y - (placed[0]["y"] + P4.FOUND_TOP)) < 0.001
+	placer.rotate_step(1.0)
+	res["rot90_on_foundation"] = absf(placer.rot - PI / 2.0) < 0.01
+	placer.confirm()
+	# 4) blocked over the lighthouse
+	_start_placing("smelter")
+	placer.raw = Vector2(13.5, 6.5)
+	placer._update()
+	res["blocked_on_hub"] = not placer.valid
+	placer.cancel()
+	# 5) fine snap = quarter tiles, 15 degree steps on open ground
+	_start_placing("palm")
+	placer.raw = spot + Vector2(0.37, 3.11)
+	placer._update()
+	var fr: Vector2 = placer.pos - Vector2(0.3, 0.3)
+	res["fine_grid"] = absf(fr.x * 4.0 - round(fr.x * 4.0)) < 0.01 and absf(fr.y * 4.0 - round(fr.y * 4.0)) < 0.01
+	var r_before: float = placer.rot
+	placer.rotate_step(1.0)
+	res["rot15"] = absf(rad_to_deg(placer.rot - r_before) - 15.0) < 0.1
+	placer.cancel()
+	# 6) tap the second foundation through the real input path -> edit -> remove
+	await get_tree().process_frame
+	var target_p: Vector2 = placed[1]["pos"]
+	cur_target = Vector3(target_p.x, pad_y, target_p.y)
+	target = cur_target
+	for i in range(30):
+		await get_tree().process_frame
+	var sp := cam.unproject_position(Vector3(target_p.x, placed[1]["y"] + 0.1, target_p.y))
+	await _touch_ev(0, sp, true)
+	await _touch_ev(0, sp, false)
+	res["tap_selects"] = placer.active and placer.editing != null
+	if placer.editing != null:
+		placer.remove_selected()
+	res["removed"] = placed.size() == 2   # foundation 1 + lamp remain
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("PLACETEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+func _build_shot() -> void:
+	await get_tree().process_frame
+	_start_placing("constructor")
+	var spot := Vector2(-1, -1)
+	for j in range(4, 18):
+		for i in range(4, 18):
+			var ok := true
+			for q in [Vector2(i, j), Vector2(i + 2, j)]:
+				placer.raw = q + Vector2(1, 1)
+				placer._update()
+				ok = ok and placer.valid and placer.pos.distance_to(q + Vector2(1, 1)) < 0.01
+			if ok and spot.x < 0:
+				spot = Vector2(i + 2, j + 1)
+	placer.cancel()
+	_build_placed("foundation2", spot + Vector2(-1, 0), 0.0, gy(spot.x, spot.y), false)
+	_build_placed("foundation2", spot + Vector2(1, 0), 0.0, gy(spot.x, spot.y), false)
+	_build_placed("lamp", spot + Vector2(1.6, 0.7), 0.0, placed[0]["y"] + P4.FOUND_TOP, false)
+	_start_placing("constructor")
+	placer.raw = spot + Vector2(-0.9, 0.1)
+	placer._update()
+	target = Vector3(spot.x, pad_y, spot.y)
+	cur_target = target
+	dist = 15.0
+	cur_dist = dist
