@@ -11,6 +11,7 @@ const Kit = preload("res://src/v4/kit.gd")
 const PL = preload("res://src/v4/placer.gd")
 const BeltSys = preload("res://src/v4/belts.gd")
 const IL = preload("res://src/v4/island.gd")
+const FX = preload("res://src/v4/factory.gd")
 
 const N := IL.N
 const PAD := IL.PAD
@@ -18,7 +19,7 @@ const PAD := IL.PAD
 const EDGE := 10.0                 # gap between the floating panels and the screen edges
 const BAR_H := 74.0                # bottom bar (dock / placing / conveyor tools)
 const BAR_TOP := EDGE + BAR_H      # from the screen bottom to the top of the bar
-const DRAWER_TOP := BAR_TOP + 8.0 + 120.0
+const DRAWER_TOP := BAR_TOP + 8.0 + 128.0
 const TIMES := [["Morning", 0.31], ["Noon", 0.47], ["Sunset", 0.775], ["Night", 0.0], ["Cycle", -1.0]]
 const WEATHERS := ["Clear", "Rain", "Mist", "Storm"]
 
@@ -105,10 +106,10 @@ func _ready() -> void:
 		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
 	# tests and screenshots use the old demo factory and never touch the real save
-	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
+	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
 		if _args.has(f):
 			starter = true
-	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave")
+	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot")
 	if _args.has("newislandtest"):
 		no_save = false
 		save_path = "user://test_island2.json"
@@ -121,6 +122,16 @@ func _ready() -> void:
 		save_path = "user://test_island.json"
 		if _args["savetest"] == "1" and FileAccess.file_exists(save_path):
 			DirAccess.remove_absolute(save_path)
+		if _args["savetest"] == "4":
+			# a save written by v0.11: no tiers, unlocks or costs yet
+			var old := FileAccess.open(save_path, FileAccess.WRITE)
+			old.store_string(JSON.stringify({"save": 1, "map": 1, "next_id": 9, "next_belt": 1, "inv": {"wood": 17, "stone": 5, "fiber": 3},
+				"goal": 1, "cam": [33.0, 37.0, 0.5, 24.0, 0.7], "time": 0, "sky": 0, "belts": [],
+				"placed": [{"id": 1, "k": "hub", "p": [33.5, 36.5], "r": 0.0, "y": 0.22, "pr": "", "v": 0},
+					{"id": 2, "k": "crate", "p": [30.5, 36.5], "r": 0.0, "y": 0.22, "pr": "", "v": 0},
+					{"id": 3, "k": "smelter", "p": [29.0, 40.0], "r": 0.0, "y": 0.22, "pr": "iron_ingot", "v": 0},
+					{"id": 4, "k": "palm", "p": [26.0, 31.0], "r": 1.0, "y": 0.2, "pr": "", "v": 1}]}))
+			old.close()
 		if _args["savetest"] == "3":
 			var bad := FileAccess.open(save_path, FileAccess.WRITE)
 			bad.store_string("{\"save\": 1, \"map\": 1, \"placed\": [{\"k\": \"hub\", \"p\": \"oops\"}], \"belts\": 7")
@@ -142,6 +153,10 @@ func _ready() -> void:
 	await _build_scene()
 	print("PROFILE scene_ms=%d" % (Time.get_ticks_msec() - t0))
 	_set_progress(0.2, "Filling the sea")
+	factory = FX.new()
+	add_child(factory)
+	factory.setup(self)
+	factory.free_build = starter
 	await get_tree().process_frame
 	await _place_content()
 	print("PROFILE content_ms=%d" % (Time.get_ticks_msec() - t0))
@@ -236,6 +251,14 @@ func _ready() -> void:
 		_new_island_test()
 	if _args.has("settingstest"):
 		_settings_test()
+	if _args.has("factorytest"):
+		_factory_test()
+	if _args.has("econtest"):
+		_econ_test()
+	if _args.has("openingtest"):
+		_opening_test()
+	if _args.has("openingshot"):
+		_opening_test(false)
 	if _args.has("rotshot"):
 		for e in placed:
 			if e["key"] == "smelter":
@@ -657,12 +680,18 @@ func _build_harbour() -> void:
 	pv.rotation.y = -PI / 2.0
 	world.add_child(pv)
 	_keep(P4.pier(pv, Vector3.ZERO, 6))
-	_keep(P4.boat(world, Vector3(harbour.x + 1.2, -0.02, harbour.y + 4.2)))
+	var brec := _keep(P4.boat(world, Vector3(harbour.x + 1.2, -0.02, harbour.y + 4.2)))
+	for a in brec["anim"]:
+		if a["kind"] == "bob":
+			a["home"] = a["base"]
+			boat_anim = a
 	obstacles.append({"pos": harbour + Vector2(0.5, 3.0), "half": Vector2(0.5, 3.2), "rot": 0.0, "kind": "static", "top": 0.1, "static": true})
 
 
 ## A fresh island: just the lighthouse hub, a supply crate and a lamp.
 func _fresh_start() -> void:
+	for it in FX.START_STORES:
+		inv[it] = FX.START_STORES[it]
 	var hub_e := _build_placed("hub", _o(13.5, 6.5), 0.0, pad_y, false)
 	_build_placed("crate", _o(10.5, 6.5), 0.0, pad_y, false)
 	_build_placed("lamp", _o(11.0, 9.0), 0.0, pad_y, false)
@@ -863,6 +892,12 @@ func _process(dt: float) -> void:
 		_save_t -= dt
 		if _save_t <= 0.0:
 			_save_game()
+	_autosave_t += dt
+	if _autosave_t > 20.0:
+		_autosave_t = 0.0
+		if factory != null and factory.dirty:
+			factory.dirty = false
+			_save_game()
 	if Engine.get_process_frames() % 3 == 0:
 		for e in placed:
 			if e["key"] == "harvester" and (placer == null or placer.editing != e):
@@ -964,6 +999,9 @@ func _animate(dt: float) -> void:
 	for a in anims:
 		if not is_instance_valid(a["node"]):
 			continue
+		var own = a.get("owner")
+		if own != null and own.has("m") and not own["m"]["working"]:
+			continue   # idle machines stand still
 		var n: Node3D = a["node"]
 		match a["kind"]:
 			"spin":
@@ -979,12 +1017,9 @@ func _animate(dt: float) -> void:
 			"bob":
 				n.position = a["base"] + Vector3(0, sin(t * a["speed"]) * a["amp"], 0)
 				n.rotation.z = sin(t * a["speed"] * 0.8) * 0.04
-	for bl in belts:
-		var pts: Array = bl["pts"]
-		for it in bl["items"]:
-			it["s"] = fmod(it["s"] + dt * 1.1, bl["len"])
-			var node: MeshInstance3D = it["node"]
-			node.position = _along3(pts, it["s"]) + Vector3(0, 0.105, 0)
+	if factory != null:
+		factory.step(dt)
+		factory.update_visuals()
 
 
 func _along3(pts: Array, s: float) -> Vector3:
@@ -1064,7 +1099,7 @@ func _update_life(dt: float) -> void:
 
 
 func _update_puffs(dt: float) -> void:
-	emitters = emitters.filter(func(e): return not (e[0] is Object) or is_instance_valid(e[0]))
+	emitters = emitters.filter(func(e): return typeof(e[0]) != TYPE_OBJECT or is_instance_valid(e[0]))
 	for src in emitters:
 		src[2] -= dt
 		if src[2] <= 0.0:
@@ -1176,7 +1211,7 @@ var bar_top := BAR_TOP      # where the bottom bar's top edge is now (it moves i
 
 
 func drawer_top() -> float:
-	return bar_top + 8.0 + 120.0
+	return bar_top + 8.0 + 128.0
 
 
 func top_panels_bottom() -> float:
@@ -1430,10 +1465,29 @@ func _build_ui() -> void:
 	goal.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.74), ["tl"], 16.0, goal, func(m: float): goal.position = Vector2(m, m)))
 	ui.add_child(goal)
 	goal_card = goal
+	var groot := VBoxContainer.new()
+	groot.add_theme_constant_override("separation", 6)
+	groot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	goal.add_child(groot)
 	goal_box = VBoxContainer.new()
 	goal_box.add_theme_constant_override("separation", 4)
 	goal_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	goal.add_child(goal_box)
+	groot.add_child(goal_box)
+	# the Ship button lives outside the box that rebuilds, so a tap never loses it
+	ship_btn = Button.new()
+	ship_btn.text = "Ship it!"
+	ship_btn.focus_mode = Control.FOCUS_NONE
+	ship_btn.add_theme_font_override("font", font_b)
+	ship_btn.add_theme_font_size_override("font_size", 13)
+	for k in ["font_color", "font_pressed_color", "font_hover_color"]:
+		ship_btn.add_theme_color_override(k, Color.WHITE)
+	for st in ["normal", "hover"]:
+		ship_btn.add_theme_stylebox_override(st, _soft(Color("#3aa58f"), 12, 3))
+	ship_btn.add_theme_stylebox_override("pressed", _soft(Color("#2f8a77"), 12, 2))
+	ship_btn.custom_minimum_size = Vector2(150, 34)
+	ship_btn.visible = false
+	ship_btn.pressed.connect(_ship)
+	groot.add_child(ship_btn)
 	_refresh_goal()
 
 	# time, weather and menu: one pill in the top-right corner
@@ -1877,42 +1931,76 @@ func _icon_eye(ci: Control, c: Vector2, top: bool) -> void:
 		ci.draw_rect(Rect2(c + Vector2(-2, -5), Vector2(4, 4)), col)
 
 
-# --- goals and stores -----------------------------------------------------------
+# --- goals: shipments to the mainland, and the stores ---------------------------
+## Each tier is a shipment: gather the goods in the lighthouse's stores, then
+## ship them to unlock new buildings and recipes.
 const GOALS := [
-	{"name": "Clear some land", "need": {"wood": 10, "stone": 6}},
-	{"name": "Stock the stores", "need": {"wood": 25, "stone": 15, "fiber": 8}},
+	{"name": "Landfall", "ship": {"iron_ingot": 15}, "unlocks": ["constructor", "sawmill", "foundation2"],
+		"hint": "Pump Drill on ironsand, a Stone Kiln, conveyors to the lighthouse", "say": "Press Works, Sawmill, Big Foundation"},
+	{"name": "Foothold", "ship": {"iron_plate": 20, "iron_rod": 10, "plank": 20}, "unlocks": ["recipe:wire", "recipe:bricks"],
+		"hint": "Press Works makes plates or rods (tap it to switch); the Sawmill makes planks", "say": "copper wire and bricks"},
+	{"name": "Harbor", "ship": {"wire": 30, "brick": 20, "iron_plate": 30}, "unlocks": [],
+		"hint": "Copper ingots into the Press make wire; clay into the Kiln makes bricks", "say": "the Tide Mill and drive shafts (next update)"},
 ]
 var goal_i := 0
 var goal_card: Control
 var goal_box: VBoxContainer
+var ship_btn: Button
+var boat_anim = null
 
 
 func _goal_met(g: Dictionary) -> bool:
-	for it in g["need"]:
-		if int(inv.get(it, 0)) < int(g["need"][it]):
+	for it in g["ship"]:
+		if int(inv.get(it, 0)) < int(g["ship"][it]):
 			return false
 	return true
+
+
+func _ship() -> void:
+	if goal_i >= GOALS.size():
+		return
+	var g: Dictionary = GOALS[goal_i]
+	if not _goal_met(g):
+		return
+	for it in g["ship"]:
+		inv[it] = int(inv[it]) - int(g["ship"][it])
+	for k in g["unlocks"]:
+		factory.unlocked[k] = true
+	goal_i += 1
+	_toast("%s shipped! Unlocked: %s" % [g["name"], g["say"]])
+	_buzz(40)
+	_sail_boat()
+	_goal_dirty = true
+	_changed()
+
+
+## The boat sails off with the shipment and comes back.
+func _sail_boat() -> void:
+	if boat_anim == null:
+		return
+	var a: Dictionary = boat_anim
+	var home: Vector3 = a["home"]
+	var tw := create_tween()
+	tw.tween_method(func(v: float): a["base"] = home + Vector3(0, 0, v), 0.0, 14.0, 3.0).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+	tw.tween_method(func(v: float): a["base"] = home + Vector3(0, 0, v), 14.0, 0.0, 3.5).set_delay(1.0).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 
 
 func _refresh_goal() -> void:
 	if goal_box == null:
 		return
-	while goal_i < GOALS.size() and _goal_met(GOALS[goal_i]):
-		goal_i += 1
-		if loaded:
-			_toast("Goal done: %s!" % GOALS[goal_i - 1]["name"])
 	for c in goal_box.get_children():
 		goal_box.remove_child(c)
 		c.queue_free()
 	if goal_i >= GOALS.size():
-		goal_box.add_child(_label("Stores stocked", 13, Color("#2f6f6a"), true))
-		goal_box.add_child(_label("Building costs come with production", 10, Color("#5a7478")))
+		goal_box.add_child(_label("All shipped for now!", 13, Color("#2f6f6a"), true))
+		goal_box.add_child(_label("More arrives with the next update", 10, Color("#5a7478")))
+		ship_btn.visible = false
 	else:
 		var g: Dictionary = GOALS[goal_i]
-		goal_box.add_child(_label(g["name"], 13, Color("#2f6f6a"), true))
-		for it in g["need"]:
-			var have := mini(int(inv.get(it, 0)), int(g["need"][it]))
-			var need := int(g["need"][it])
+		goal_box.add_child(_label("Ship: " + g["name"], 13, Color("#2f6f6a"), true))
+		for it in g["ship"]:
+			var need := int(g["ship"][it])
+			var have := mini(int(inv.get(it, 0)), need)
 			var hb := HBoxContainer.new()
 			hb.add_theme_constant_override("separation", 5)
 			hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1920,39 +2008,62 @@ func _refresh_goal() -> void:
 			hb.add_child(_label("%s  %d/%d" % [ITEMS[it][0], have, need], 11))
 			goal_box.add_child(hb)
 			var bar := Control.new()
-			bar.custom_minimum_size = Vector2(118, 4)
+			bar.custom_minimum_size = Vector2(150, 4)
 			bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			var frac := float(have) / float(need)
 			bar.draw.connect(func():
 				bar.draw_rect(Rect2(Vector2.ZERO, bar.size), Color(0.2, 0.3, 0.35, 0.12))
 				bar.draw_rect(Rect2(Vector2.ZERO, Vector2(bar.size.x * frac, bar.size.y)), Color("#5fb8ad")))
 			goal_box.add_child(bar)
-	# the stores: everything gathered so far
+		var met := _goal_met(g)
+		if not met:
+			var h := _label(g["hint"], 9, Color("#5a7478"))
+			h.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			h.custom_minimum_size = Vector2(150, 0)
+			goal_box.add_child(h)
+		ship_btn.visible = met
+	# the stores: everything in the lighthouse
 	var any := false
 	for it in ITEMS:
 		if int(inv.get(it, 0)) > 0:
 			any = true
 	if any:
 		var sep := Control.new()
-		sep.custom_minimum_size = Vector2(118, 3)
+		sep.custom_minimum_size = Vector2(150, 2)
 		sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		goal_box.add_child(sep)
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 4)
+		var row := HFlowContainer.new()
+		row.add_theme_constant_override("h_separation", 3)
+		row.add_theme_constant_override("v_separation", 2)
+		row.custom_minimum_size = Vector2(150, 0)
 		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		store_icons.clear()
 		for it in ITEMS:
 			var n := int(inv.get(it, 0))
 			if n <= 0:
 				continue
+			var cell := HBoxContainer.new()
+			cell.add_theme_constant_override("separation", 2)
+			cell.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			var sic := _item_icon(it, 13)
 			store_icons[it] = sic
-			row.add_child(sic)
-			var l := _label(str(n), 11, Color("#3d4a52"), true)
-			l.custom_minimum_size = Vector2(18, 0)
-			row.add_child(l)
+			cell.add_child(sic)
+			var l := _label(str(n), 10, Color("#3d4a52"), true)
+			l.custom_minimum_size = Vector2(16, 0)
+			cell.add_child(l)
+			row.add_child(cell)
 		goal_box.add_child(row)
 	goal_card.reset_size()
+
+
+## Little drawn icons for stored items.
+func _item_icon(item: String, s: float) -> Control:
+	var c := Control.new()
+	c.custom_minimum_size = Vector2(s, s)
+	c.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	c.draw.connect(_draw_item.bind(c, item, s))
+	return c
 
 
 func _draw_item(c: Control, item: String, s: float) -> void:
@@ -1974,18 +2085,32 @@ func _draw_item(c: Control, item: String, s: float) -> void:
 			pts.append(m + Vector2(cos(a) * r * 0.55, sin(a) * r).rotated(0.6))
 		c.draw_colored_polygon(pts, col)
 		c.draw_line(m + Vector2(-r * 0.5, r * 0.7), m + Vector2(r * 0.45, -r * 0.65), col.darkened(0.3), maxf(1.0, r * 0.12), true)
+	elif item.ends_with("_ingot"):
+		c.draw_colored_polygon(PackedVector2Array([m + Vector2(-r, r * 0.45), m + Vector2(r, r * 0.45), m + Vector2(r * 0.65, -r * 0.4), m + Vector2(-r * 0.65, -r * 0.4)]), col.darkened(0.12))
+		c.draw_colored_polygon(PackedVector2Array([m + Vector2(-r * 0.55, -r * 0.3), m + Vector2(r * 0.55, -r * 0.3), m + Vector2(r * 0.42, -r * 0.5), m + Vector2(-r * 0.42, -r * 0.5)]), col.lightened(0.25))
+	elif item == "iron_plate":
+		c.draw_rect(Rect2(m - Vector2(r, r) * 0.85, Vector2(r, r) * 1.7), col.darkened(0.1))
+		c.draw_rect(Rect2(m - Vector2(r, r) * 0.6, Vector2(r, r) * 1.2), col.lightened(0.15))
+	elif item == "iron_rod":
+		for k in [-0.35, 0.35]:
+			c.draw_line(m + Vector2(-r * 0.9, r * (k + 0.3)), m + Vector2(r * 0.9, r * (k - 0.3)), col, maxf(1.5, r * 0.32), true)
+	elif item == "wire":
+		c.draw_arc(m, r * 0.85, 0.0, TAU, 16, col, maxf(1.2, r * 0.22), true)
+		c.draw_arc(m, r * 0.5, 0.0, TAU, 12, col.darkened(0.15), maxf(1.2, r * 0.22), true)
+	elif item == "brick":
+		c.draw_rect(Rect2(m - Vector2(r, r * 0.55), Vector2(r * 2.0, r * 1.1)), col)
+		c.draw_line(m + Vector2(-r, 0), m + Vector2(r, 0), col.lightened(0.3), maxf(1.0, r * 0.1))
+	elif item == "plank":
+		c.draw_rect(Rect2(m - Vector2(r, r * 0.35), Vector2(r * 2.0, r * 0.7)), col)
+		c.draw_line(m + Vector2(-r * 0.8, 0), m + Vector2(r * 0.8, 0), col.darkened(0.2), maxf(1.0, r * 0.08))
+	elif item in ["ironsand", "copper_ore", "clay"]:
+		c.draw_circle(m + Vector2(-r * 0.3, r * 0.2), r * 0.55, col.darkened(0.1))
+		c.draw_circle(m + Vector2(r * 0.35, r * 0.25), r * 0.45, col)
+		c.draw_circle(m + Vector2(0, -r * 0.3), r * 0.48, col.lightened(0.15))
 	else:
 		c.draw_circle(m, r, col)
 
 
-## Little drawn icons for stored items.
-func _item_icon(item: String, s: float) -> Control:
-	var c := Control.new()
-	c.custom_minimum_size = Vector2(s, s)
-	c.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	c.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	c.draw.connect(_draw_item.bind(c, item, s))
-	return c
 
 
 var menu_btn: Button
@@ -2014,8 +2139,8 @@ func _refresh_chips() -> void:
 
 
 const CATALOG := {
-	"extract": [["miner", "Pump Drill", 5], ["harvester", "Kelp Raft", 6]],
-	"process": [["smelter", "Stone Kiln", 10], ["constructor", "Press Works", 20]],
+	"extract": [["miner", "Pump Drill", 5], ["woodcutter", "Woodcutter", 4], ["", "Kelp Raft", 0]],
+	"process": [["smelter", "Stone Kiln", 10], ["sawmill", "Sawmill", 8], ["constructor", "Press Works", 20]],
 	"logistics": [["belt", "Conveyor", 1], ["foundation", "Foundation", 2], ["foundation2", "Big Foundation", 6], ["lamp", "Lamp Post", 2]],
 	"power": [["", "Tide Mill", 0], ["", "Steam Pipe", 0]],
 	"decor": [["tree", "Tree", 0], ["palm", "Palm", 0], ["bush", "Flower Bush", 0], ["rock", "Boulder", 0], ["laundry", "Washing Line", 1]],
@@ -2087,6 +2212,8 @@ func _build_prop(key: String, parent: Node3D, v: int = -1) -> Dictionary:
 		"rock": return P4.rock(parent, Vector3.ZERO, v)
 		"hub": return P4.hub(parent, Vector3.ZERO)
 		"crate": return P4.supply(parent, Vector3.ZERO)
+		"woodcutter": return P4.woodcutter(parent, Vector3.ZERO)
+		"sawmill": return P4.sawmill(parent, Vector3.ZERO)
 		"foundation": return P4.foundation(parent, Vector3.ZERO, 1)
 		"foundation2": return P4.foundation(parent, Vector3.ZERO, 2)
 	return {}
@@ -2144,13 +2271,13 @@ func _index_path(root: Node, n: Node) -> Array:
 
 
 func _size_of(key: String) -> int:
-	return 2 if key in ["smelter", "constructor", "laundry", "foundation2"] else 1
+	return 2 if key in ["smelter", "constructor", "laundry", "foundation2", "sawmill"] else 1
 
 
 func _card(card: Array) -> Control:
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(100, 92)
+	b.custom_minimum_size = Vector2(100, 100)
 	b.add_theme_stylebox_override("normal", _soft(Color("#fbf6ec"), 12, 3))
 	b.add_theme_stylebox_override("hover", _soft(Color("#fffaf0"), 12, 3))
 	b.add_theme_stylebox_override("pressed", _soft(Color("#e6f4f0"), 12, 2))
@@ -2214,6 +2341,30 @@ func _card(card: Array) -> Control:
 	var nm := _label(card[1], 11, Color("#3d4a52"), true)
 	nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(nm)
+	if key != "" and not factory.is_unlocked(key):
+		# locked: say which shipment brings it
+		var from := ""
+		for g in GOALS:
+			if key in g["unlocks"]:
+				from = g["name"]
+		var ll := _label("Ships with " + from if from != "" else "Locked", 9, Color("#8a7a6a"))
+		ll.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(ll)
+		b.modulate = Color(1, 1, 1, 0.6)
+		b.pressed.connect(func(): _toast("%s comes with the %s shipment" % [card[1], from]))
+		return b
+	# what it costs: little icons and numbers (red when the stores are short)
+	var cost: Dictionary = factory.belt_cost(2.0) if key == "belt" else factory.cost_of(key, 0)
+	if not cost.is_empty():
+		var cr := HBoxContainer.new()
+		cr.alignment = BoxContainer.ALIGNMENT_CENTER
+		cr.add_theme_constant_override("separation", 2)
+		cr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		for it in cost:
+			cr.add_child(_item_icon(it, 10))
+			var short: bool = int(inv.get(it, 0)) < int(cost[it])
+			cr.add_child(_label(str(cost[it]) + ("/2 tiles" if key == "belt" else ""), 9, Color("#c0605a") if short else Color("#5a7478"), true))
+		v.add_child(cr)
 	if key == "belt":
 		b.pressed.connect(_start_belt)
 	elif key != "":
@@ -2231,6 +2382,7 @@ func _toast(s: String) -> void:
 # ======================================================================
 var placer
 var belt_tool
+var factory
 var obstacles := []   # {pos: Vector2, half: Vector2, rot, kind, top, rec?, static?}
 var placed := []      # {key, pos, rot, y, pivot, obstacle}
 var dock: Control
@@ -2269,6 +2421,8 @@ func _build_placed(key: String, pos: Vector2, rot: float, y: float, pop: bool, e
 	var entry := {"inner": inner, "id": int(extra.get("id", _next_id)), "key": key, "pos": pos, "rot": rot, "y": y, "pivot": pivot,
 		"product": extra.get("product", _default_product(key)), "var": v}
 	_next_id = maxi(_next_id, entry["id"]) + 1
+	for a in rec.get("anim", []):
+		a["owner"] = entry
 	var kind := "foundation" if is_found else ("nature" if nat else "building")
 	var ob := {"pos": pos, "half": f[0] * 0.5, "rot": rot, "kind": kind,
 		"top": y + P4.FOUND_TOP, "rec": entry}
@@ -2319,6 +2473,11 @@ func _move_placed(entry: Dictionary, pos: Vector2, rot: float, y: float) -> void
 func _remove_placed(entry: Dictionary, puff: bool) -> void:
 	obstacles.erase(entry["obstacle"])
 	placed.erase(entry)
+	# taking something down gives back what it cost and anything it was holding
+	var held: Dictionary = factory.contents(entry)
+	for it in held:
+		_add_inv(it, held[it])
+	factory.refund(entry.get("paid", {}))
 	# belts plugged into it stay where they are, just unplugged
 	for bl in belts:
 		if bl["la"] != null and bl["la"]["id"] == entry["id"]:
@@ -2343,11 +2502,7 @@ func _forget_anims(pv: Node3D) -> void:
 
 
 # --- nature: chop for resources ------------------------------------------------
-const ITEMS := {
-	"wood": ["Wood", Color("#b07a4a")],
-	"stone": ["Stone", Color("#a3a0b2")],
-	"fiber": ["Fiber", Color("#76b852")],
-}
+const ITEMS := FX.ITEMS
 const PLURAL := {"palm": "palms", "tree": "trees", "bush": "bushes", "rock": "rocks"}
 var inv := {}
 
@@ -2465,6 +2620,16 @@ var save_note := ""
 var starter := false
 var no_save := false
 var _save_t := -1.0
+var _autosave_t := 0.0
+
+
+func _clean_cost(c) -> Dictionary:
+	var out := {}
+	if typeof(c) == TYPE_DICTIONARY:
+		for it in c:
+			if ITEMS.has(it):
+				out[it] = int(c[it])
+	return out
 
 
 func _v2a(v: Vector2) -> Array:
@@ -2490,15 +2655,21 @@ func _save_game() -> void:
 		return
 	_save_t = -1.0
 	var d := {"save": SAVE_VERSION, "map": IL.MAP_VERSION, "next_id": _next_id, "next_belt": _next_belt_id,
-		"inv": inv, "goal": goal_i, "cam": [target.x, target.z, yaw, dist, view], "time": time_i, "sky": weather_i,
+		"inv": inv, "goal": goal_i, "tier": goal_i, "unlocked": factory.unlocked.keys(),
+		"cam": [target.x, target.z, yaw, dist, view], "time": time_i, "sky": weather_i,
 		"placed": [], "belts": []}
 	for e in placed:
-		d["placed"].append({"id": e["id"], "k": e["key"], "p": _v2a(e["pos"]), "r": snappedf(e["rot"], 0.0001),
-			"y": snappedf(e["y"], 0.0001), "pr": e["product"], "v": e.get("var", 0)})
+		var pe := {"id": e["id"], "k": e["key"], "p": _v2a(e["pos"]), "r": snappedf(e["rot"], 0.0001),
+			"y": snappedf(e["y"], 0.0001), "pr": e["product"], "v": e.get("var", 0)}
+		if e.has("paid") and not (e["paid"] as Dictionary).is_empty():
+			pe["paid"] = e["paid"]
+		if e["key"] == "constructor":
+			pe["set"] = factory.state(e)["set"]
+		d["placed"].append(pe)
 	for bl in belts:
 		d["belts"].append({"id": bl["id"], "a": _v2a(bl["a"]), "da": _v2a(bl["da"]), "ya": bl["ya"], "la": _link_a(bl["la"]),
 			"b": _v2a(bl["b"]), "db": _v2a(bl["db"]), "yb": bl["yb"], "lb": _link_a(bl["lb"]), "from": bl.get("from", -1),
-			"carry": bl.get("carry", ""), "sq": bl.get("square", true)})
+			"carry": bl.get("carry", ""), "sq": bl.get("square", true), "paid": bl.get("paid", {})})
 	var tmp := save_path + ".tmp"
 	var f := FileAccess.open(tmp, FileAccess.WRITE)
 	if f == null:
@@ -2540,8 +2711,11 @@ func _load_game_inner() -> bool:
 	for pe in d["placed"]:
 		if typeof(pe) != TYPE_DICTIONARY or not PL.FOOT.has(str(pe.get("k", ""))):
 			continue
-		_build_placed(str(pe["k"]), _a2v(pe.get("p")), float(pe.get("r", 0.0)), float(pe.get("y", pad_y)), false,
+		var le := _build_placed(str(pe["k"]), _a2v(pe.get("p")), float(pe.get("r", 0.0)), float(pe.get("y", pad_y)), false,
 			{"id": int(pe.get("id", 0)), "product": str(pe.get("pr", "")), "var": int(pe.get("v", 0))})
+		le["paid"] = _clean_cost(pe.get("paid"))   # things built before costs existed refund nothing
+		if pe.has("set"):
+			le["set"] = str(pe["set"])
 		n += 1
 		if n % 8 == 0:
 			await _budget(0.32 + 0.4 * n / maxf(1.0, d["placed"].size()))
@@ -2565,6 +2739,7 @@ func _load_game_inner() -> bool:
 		var bl := _build_belt(a, da, float(be.get("ya", pad_y)), la, b, db, float(be.get("yb", pad_y)), lb, r["pts"], str(be.get("carry", "")), sq)
 		bl["id"] = int(be.get("id", bl["id"]))
 		bl["from"] = int(be.get("from", -1))
+		bl["paid"] = _clean_cost(be.get("paid"))
 		_next_belt_id = maxi(_next_belt_id, bl["id"] + 1)
 	_next_id = maxi(_next_id, int(d.get("next_id", 1)))
 	_next_belt_id = maxi(_next_belt_id, int(d.get("next_belt", 1)))
@@ -2572,7 +2747,11 @@ func _load_game_inner() -> bool:
 		for it in d["inv"]:
 			if ITEMS.has(it):
 				inv[it] = int(d["inv"][it])
-	goal_i = clampi(int(d.get("goal", 0)), 0, GOALS.size())
+	# saves from before shipments start at the first one
+	goal_i = clampi(int(d.get("tier", 0)), 0, GOALS.size())
+	if typeof(d.get("unlocked")) == TYPE_ARRAY:
+		for k in d["unlocked"]:
+			factory.unlocked[str(k)] = true
 	var cm = d.get("cam")
 	if cm is Array and cm.size() == 5:
 		target = Vector3(float(cm[0]), pad_y, float(cm[1]))
@@ -2634,7 +2813,7 @@ func _link_belt(ea: Dictionary, pa: int, eb: Dictionary, pb: int) -> void:
 
 func _build_belt(a: Vector2, da: Vector2, ya: float, la, b: Vector2, db: Vector2, yb: float, lb, pts: Array, carry: String = "", square: bool = true) -> Dictionary:
 	var bl := {"id": _next_belt_id, "a": a, "da": da, "ya": ya, "la": la, "b": b, "db": db, "yb": yb, "lb": lb,
-		"from": -1, "items": [], "carry": carry, "square": square}
+		"from": -1, "flow": [], "carry": carry, "square": square}
 	_next_belt_id += 1
 	belts.append(bl)
 	_belt_geometry(bl, pts)
@@ -2653,22 +2832,7 @@ func _belt_geometry(bl: Dictionary, pts: Array) -> void:
 	for o in bl["obs"]:
 		o["belt"] = bl
 		obstacles.append(o)
-	# items riding it: whatever the machine at its start makes
-	var item := belt_item(bl)
-	for it in bl["items"]:
-		it["node"].queue_free()
-	bl["items"] = []
-	if item != "":
-		if not item_meshes.has(item):
-			item_meshes[item] = P4.item_mesh(item)
-		var s := 0.15
-		while s < bl["len"]:
-			var mi := MeshInstance3D.new()
-			mi.mesh = item_meshes[item]
-			mi.material_override = SH.prop_material()
-			world.add_child(mi)
-			bl["items"].append({"s": s, "node": mi})
-			s += 0.55
+	factory.on_belt_geometry(bl)   # items already riding it stay on
 	if occ_img:
 		_refresh_occupancy()
 
@@ -2714,8 +2878,11 @@ func _remove_belt(bl: Dictionary) -> void:
 			o["from"] = -1
 	for o in bl["obs"]:
 		obstacles.erase(o)
-	for it in bl["items"]:
-		it["node"].queue_free()
+	# whatever was riding it goes back into the stores, and so does what it cost
+	var back: Dictionary = factory.clear_belt(bl)
+	for it in back:
+		_add_inv(it, back[it])
+	factory.refund(bl.get("paid", {}))
 	var m: Node3D = bl["mesh"]
 	_dust(m.global_position + Vector3(bl["pts"][bl["pts"].size() / 2]), 0.3)
 	m.queue_free()
@@ -2740,7 +2907,7 @@ func _close_belt_bar() -> void:
 # --- selection bubble: tap something, act on it right where it is ----------
 const NAMES := {"miner": "Pump Drill", "harvester": "Kelp Raft", "smelter": "Stone Kiln", "constructor": "Press Works",
 	"lamp": "Lamp Post", "laundry": "Washing Line", "foundation": "Foundation", "foundation2": "Big Foundation",
-	"hub": "Lighthouse", "crate": "Supply Crate", "tree": "Tree", "palm": "Palm", "bush": "Flower Bush", "rock": "Boulder"}
+	"hub": "Lighthouse", "crate": "Supply Crate", "woodcutter": "Woodcutter's Hut", "sawmill": "Sawmill", "tree": "Tree", "palm": "Palm", "bush": "Flower Bush", "rock": "Boulder"}
 var sel = null             # {kind: nature|building|belt|node, obj, at: Vector3}
 var bubble: PanelContainer
 var bubble_tail: Control
@@ -2749,6 +2916,7 @@ var bubble_sub: Label
 var axe_btn: Button
 var move_btn: Button
 var remove_btn: Button
+var set_btn: Button
 var _axe_down := false
 var _axe_moved := 0.0
 var _axe_swiped := false
@@ -2799,6 +2967,21 @@ func _build_bubble() -> void:
 		_deselect()
 		_changed())
 	row.add_child(remove_btn)
+	# the Press Works makes plates or rods: one tap switches
+	set_btn = Button.new()
+	set_btn.focus_mode = Control.FOCUS_NONE
+	set_btn.add_theme_font_override("font", font_b)
+	set_btn.add_theme_font_size_override("font_size", 11)
+	for k in ["font_color", "font_pressed_color", "font_hover_color"]:
+		set_btn.add_theme_color_override(k, Color("#2f6f6a"))
+	for st in ["normal", "hover", "pressed"]:
+		set_btn.add_theme_stylebox_override(st, _soft(Color("#e8f4f1"), 12, 2))
+	set_btn.custom_minimum_size = Vector2(0, 40)
+	set_btn.pressed.connect(func():
+		if sel != null and sel["kind"] == "building":
+			factory.cycle_setting(sel["obj"])
+			_select_text())
+	row.add_child(set_btn)
 	bubble_tail = Control.new()
 	bubble_tail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bubble_tail.custom_minimum_size = Vector2(18, 10)
@@ -2861,24 +3044,44 @@ func _select(kind: String, obj, at: Vector3) -> void:
 	axe_btn.visible = kind == "nature"
 	move_btn.visible = kind == "nature" or kind == "building"
 	remove_btn.visible = kind == "belt" or (kind == "building" and not (obj["key"] in PL.KEEP))
+	set_btn.visible = kind == "building" and obj["key"] == "constructor"
+	_select_text()
+	bubble.reset_size()
+	bubble.visible = true
+	bubble_tail.visible = true
+	_update_bubble()
+
+
+## The bubble's words (machines' status changes as they work, so this re-runs).
+func _select_text() -> void:
+	if sel == null:
+		return
+	var kind: String = sel["kind"]
+	var obj = sel["obj"]
 	match kind:
 		"nature":
 			bubble_title.text = "%s  %s" % [NAMES[obj["key"]], _yield_text(_nature_yield(obj))]
 			bubble_sub.text = "Tap it again to chop" if _swipe_taught else "Tap again to chop - or drag the axe across trees"
 		"building":
 			bubble_title.text = NAMES.get(obj["key"], obj["key"].capitalize())
-			bubble_sub.text = "Move it, or take it down" if remove_btn.visible else "Move it anywhere"
+			var st: String = factory.status_of(obj)
+			if obj["key"] == "hub":
+				st = "Everything delivered here goes into the stores"
+			bubble_sub.text = st if st != "" else ("Move it, or take it down" if remove_btn.visible else "Move it anywhere")
+			if set_btn.visible:
+				set_btn.text = "  Iron into: %s  " % ("plates" if factory.state(obj)["set"] == "plates" else "rods")
 		"belt":
 			bubble_title.text = "Conveyor"
-			bubble_sub.text = "Carrying %s" % belt_item(obj).replace("_", " ") if belt_item(obj) != "" else "Empty for now"
+			var fl: Array = obj.get("flow", [])
+			bubble_sub.text = ("Carrying %d %s" % [fl.size(), ITEMS[fl[0]["it"]][0].to_lower()]) if not fl.is_empty() else "Empty for now"
 		"node":
 			var nm: String = IL.NODE_NAMES[obj["type"]]
 			bubble_title.text = ("Rich " + nm.to_lower()) if obj["rich"] else nm
-			bubble_sub.text = "Drills will go here soon"
-	bubble.reset_size()
-	bubble.visible = true
-	bubble_tail.visible = true
-	_update_bubble()
+			var drilled := false
+			for e in placed:
+				if e["key"] == "miner" and (e["pos"] as Vector2).distance_to(obj["pos"]) < 0.3:
+					drilled = true
+			bubble_sub.text = "Being drilled" if drilled else "Put a Pump Drill on it (gives %s)" % ITEMS[FX.NODE_ITEM[obj["type"]]][0].to_lower()
 
 
 func _deselect() -> void:
@@ -2909,6 +3112,8 @@ func _update_bubble() -> void:
 		return
 	bubble.visible = true
 	bubble_tail.visible = true
+	if sel["kind"] != "nature" and Engine.get_process_frames() % 10 == 0:
+		_select_text()
 	var sp := cam.unproject_position(top)
 	var vs := get_viewport().get_visible_rect().size
 	var bs := bubble.size
@@ -3258,6 +3463,9 @@ func _active_tool():
 
 
 func _start_placing(key: String) -> void:
+	if not factory.is_unlocked(key):
+		_toast("That comes with a later shipment")
+		return
 	_close_drawer()
 	_placing_changed(true)
 	placer.begin(key)
@@ -3741,7 +3949,10 @@ func _belt_test() -> void:
 	res["start_belts_square"] = all_square
 	# hoods sit exactly on the ports, even after a 90 degree turn
 	res["hoods_on_ports"] = _hoods_match(sm)
-	res["items_on_belt"] = belts[0]["items"].size() > 0
+	for i in range(80):
+		factory.step(0.1)   # let the drills fill the first belt
+	factory.update_visuals()
+	res["items_on_belt"] = belts[0]["flow"].size() > 0
 	# 2) move the smelter through the real tap path; belts follow its ports
 	await _tap_world(_o3(9, pad_y + 0.3, 9))
 	res["tap_shows_bubble"] = sel != null and sel["obj"] == sm and move_btn.visible and remove_btn.visible
@@ -4167,6 +4378,251 @@ func _nature_test() -> void:
 	get_tree().quit()
 
 
+func _ff(seconds: float) -> void:
+	# fast-forward the factory
+	var n := int(seconds / 0.1)
+	for i in range(n):
+		factory.step(0.1)
+	factory.update_visuals()
+
+
+func _belt_from(e: Dictionary) -> Variant:
+	for bl in belts:
+		if bl["la"] != null and bl["la"]["id"] == e["id"]:
+			return bl
+	return null
+
+
+## Items really flow: drills fill belts, kilns smelt, the lighthouse collects,
+## nothing is lost or duplicated when a line backs up.
+func _factory_test() -> void:
+	for i in range(5):
+		await get_tree().process_frame
+	var res := {}
+	# 1) the demo line: ironsand -> kiln -> lighthouse
+	var ing0 := int(inv.get("iron_ingot", 0))
+	_ff(60.0)
+	res["ingots_reach_stores"] = int(inv.get("iron_ingot", 0)) > ing0 + 5
+	res["items_visible"] = factory.items_on_belts() > 0
+	# 2) a drill feeding a kiln whose output goes nowhere: everything backs up, nothing is lost
+	var spot := _free_pair()
+	var dr := _build_placed("miner", spot, 0.0, gy(spot.x, spot.y), false, {"product": "ironsand"})
+	var kp := spot + Vector2(3.5, 0.5)
+	var kl := _build_placed("smelter", kp, 0.0, gy(kp.x, kp.y), false)
+	_start_belt()
+	belt_tool.draw_between(ports_of(dr)[0]["pos"], ports_of(kl)[0]["pos"])
+	belt_tool.build()
+	belt_tool.end()
+	var bl: Dictionary = belts[belts.size() - 1]
+	_ff(150.0)
+	var dm: Dictionary = factory.state(dr)
+	var km: Dictionary = factory.state(kl)
+	var busy_n := 1 if km["busy"] != null else 0
+	var accounted: int = dm["out"].size() + bl["flow"].size() + int(km["in"].get("ironsand", 0)) + busy_n + int(km["made"])
+	res["nothing_lost_when_backed_up"] = int(dm["made"]) == accounted and km["out"].size() == FX.OUT_MAX
+	if not res["nothing_lost_when_backed_up"]:
+		print("conservation made=", dm["made"], " accounted=", accounted, " belt=", bl["flow"].size(), " kin=", km["in"], " kout=", km["out"].size())
+	res["backed_up_status"] = factory.status_of(kl).begins_with("Output full")
+	# 3) moving the kiln re-routes the belt and keeps every item on it
+	var before: int = bl["flow"].size()
+	_move_placed(kl, kl["pos"] + Vector2(0, 1.5), 0.0, kl["y"])
+	res["move_keeps_items"] = bl["flow"].size() == before and before > 0
+	_ff(1.0)
+	# 4) taking the belt down puts its items in the stores
+	var sand0 := int(inv.get("ironsand", 0))
+	var on_belt: int = bl["flow"].size()
+	_remove_belt(bl)
+	res["belt_items_to_stores"] = int(inv.get("ironsand", 0)) == sand0 + on_belt
+	# 5) a long run stays healthy
+	var ing1 := int(inv.get("iron_ingot", 0))
+	_ff(600.0)
+	res["long_run_keeps_delivering"] = int(inv.get("iron_ingot", 0)) > ing1 + 100
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("FACTORYTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+func _nearest_node(type: String, from: Vector2) -> Variant:
+	var best = null
+	for nd in nodes:
+		if nd["type"] == type and (best == null or (nd["pos"] as Vector2).distance_to(from) < (best["pos"] as Vector2).distance_to(from)):
+			best = nd
+	return best
+
+
+## Costs, refunds, drills on nodes, locks and shipments on a fresh island.
+func _econ_test() -> void:
+	for i in range(5):
+		await get_tree().process_frame
+	var res := {}
+	var hub = _first("hub")
+	res["start_stores"] = int(inv.get("wood", 0)) == 12 and int(inv.get("stone", 0)) == 8
+	# locked things can't be placed
+	_start_placing("constructor")
+	res["locked_refused"] = not placer.active
+	# a drill off a node is refused
+	_start_placing("miner")
+	placer.raw = (hub["pos"] as Vector2) + Vector2(0, 4)
+	placer._update()
+	res["off_node_refused"] = placer.state == placer.BLOCKED and placer.block_why.contains("nodes")
+	# on a node it clicks on and can be built (and paid for)
+	var nd = _nearest_node("ironsand", hub["pos"])
+	placer.raw = (nd["pos"] as Vector2) + Vector2(0.4, 0.3)
+	placer._update()
+	res["snaps_onto_node"] = placer.pos.distance_to(nd["pos"]) < 0.001 and placer.state != placer.BLOCKED
+	placer.confirm()
+	var drill = placed[placed.size() - 1]
+	res["drill_paid"] = drill["key"] == "miner" and int(inv.get("wood", 0)) == 6 and int(inv.get("stone", 0)) == 4
+	# one drill per node
+	_start_placing("miner")
+	placer.raw = nd["pos"]
+	placer._update()
+	res["one_drill_per_node"] = placer.state == placer.BLOCKED and placer.block_why.contains("already")
+	placer.cancel()
+	# can't afford a kiln (8 stone) with 4 stone
+	_start_placing("smelter")
+	placer.raw = (hub["pos"] as Vector2) + Vector2(-4, 4)
+	placer._update()
+	res["unaffordable_refused"] = placer.state == placer.BLOCKED and placer.block_why.begins_with("Needs")
+	placer.cancel()
+	# taking the drill down refunds it
+	_select("building", drill, Vector3.ZERO)
+	await _press(remove_btn)
+	res["remove_refunds"] = not placed.has(drill) and int(inv.get("wood", 0)) == 12 and int(inv.get("stone", 0)) == 8
+	# planting a tree then chopping it gives back exactly what it cost
+	var w0 := int(inv.get("wood", 0))
+	_start_placing("tree")
+	var tspot := _clear_spot(1.2)
+	placer.raw = tspot
+	placer._update()
+	placer.confirm()
+	var tree = placed[placed.size() - 1]
+	var after_plant := int(inv.get("wood", 0))
+	_chop(tree)
+	res["plant_chop_no_profit"] = after_plant < w0 and int(inv.get("wood", 0)) == w0
+	# a shipment takes the goods and unlocks the next buildings
+	inv["iron_ingot"] = 15
+	_refresh_goal()
+	await _press(ship_btn)
+	res["ship_takes_goods"] = int(inv.get("iron_ingot", 0)) == 0 and goal_i == 1
+	res["ship_unlocks"] = factory.is_unlocked("constructor") and factory.is_unlocked("sawmill")
+	# every node has room for a drill with its output facing open ground
+	inv["wood"] = 999
+	inv["stone"] = 999
+	var all_ok := true
+	for n2 in nodes:
+		var fits := false
+		for rdeg in [0, 90, 180, 270]:
+			_start_placing("miner")
+			placer.raw_rot = deg_to_rad(rdeg)
+			placer.raw = n2["pos"]
+			placer._update()
+			if placer.state != placer.BLOCKED:
+				var pd: Dictionary = PL.PORTS["miner"][0]
+				var tip: Vector2 = placer.pos + PL._rot2(pd["p"] + pd["d"] * 1.2, placer.rot)
+				if sample.call(tip.x, tip.y) > IL.HIGH_WATER + 0.01:
+					fits = true
+			placer.cancel()
+		if not fits:
+			print("node without room: ", n2["type"], " ", n2["pos"])
+		all_ok = all_ok and fits
+	res["every_node_fits_a_drill"] = all_ok
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("ECONTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+## The opening, played from a fresh island with real costs: chop, drill, kiln,
+## conveyors, wait, ship. Proves the first shipment can be reached.
+func _opening_test(finish: bool = true) -> void:
+	for i in range(5):
+		await get_tree().process_frame
+	var res := {}
+	var hub = _first("hub")
+	var nd = _nearest_node("ironsand", hub["pos"])
+	# gather: chop trees and break rocks nearest the start until there's enough
+	var guard := 0
+	while (int(inv.get("wood", 0)) < 30 or int(inv.get("stone", 0)) < 14) and guard < 80:
+		guard += 1
+		var want := "rock" if int(inv.get("stone", 0)) < 14 else "tree"
+		var best = null
+		for e in placed:
+			if e["key"] == want or (want == "tree" and e["key"] == "palm"):
+				if best == null or (e["pos"] as Vector2).distance_to(hub["pos"]) < (best["pos"] as Vector2).distance_to(hub["pos"]):
+					best = e
+		if best == null:
+			break
+		_chop(best)
+	res["gathered"] = int(inv.get("wood", 0)) >= 30 and int(inv.get("stone", 0)) >= 14
+	# drill on the ironsand
+	_start_placing("miner")
+	placer.raw = nd["pos"]
+	placer._update()
+	placer.confirm()
+	var drill = placed[placed.size() - 1]
+	res["drill_built"] = drill["key"] == "miner"
+	# a kiln just east of it, its input facing the drill's output
+	var kiln = null
+	var offs := []
+	for rr in [3.0, 4.0, 5.0]:
+		for k in range(12):
+			offs.append(Vector2.from_angle(k * TAU / 12.0) * rr)
+	for off in offs:
+		_start_placing("smelter")
+		placer.raw = (drill["pos"] as Vector2) + off
+		placer._update()
+		if placer.state != placer.BLOCKED:
+			placer.confirm()
+			kiln = placed[placed.size() - 1]
+			break
+		placer.cancel()
+	res["kiln_built"] = kiln != null and kiln["key"] == "smelter"
+	if kiln != null:
+		_start_belt()
+		belt_tool.draw_between(ports_of(drill)[0]["pos"], ports_of(kiln)[0]["pos"])
+		var b1_ok: bool = belt_tool.state != 2
+		belt_tool.build()
+		# then from the kiln to the nearest lighthouse input that takes a valid belt
+		var hp := ports_of(hub)
+		var order := range(hp.size())
+		order.sort_custom(func(x, y): return (hp[x]["pos"] as Vector2).distance_to(ports_of(kiln)[1]["pos"]) < (hp[y]["pos"] as Vector2).distance_to(ports_of(kiln)[1]["pos"]))
+		var b2_ok := false
+		for i in order:
+			belt_tool.draw_between(ports_of(kiln)[1]["pos"], hp[i]["pos"])
+			if belt_tool.phase == "edit" and belt_tool.state != 2 and belt_tool.b_link != null:
+				belt_tool.build()
+				b2_ok = true
+				break
+			belt_tool._discard()
+		belt_tool.end()
+		res["belts_built"] = b1_ok and b2_ok
+		# wait for the ingots, then ship
+		var waited := 0.0
+		while int(inv.get("iron_ingot", 0)) < 15 and waited < 400.0:
+			_ff(10.0)
+			waited += 10.0
+		res["fifteen_ingots"] = int(inv.get("iron_ingot", 0)) >= 15
+		print("OPENING first shipment ready after %d s of factory time" % int(waited))
+		_refresh_goal()
+		if not finish:
+			# screenshot mode: look at the working line instead of shipping
+			var mid: Vector2 = ((drill["pos"] as Vector2) + (kiln["pos"] as Vector2)) * 0.5
+			target = Vector3(mid.x, pad_y, mid.y)
+			dist = 13.0
+			return
+		await _press(ship_btn)
+		res["shipped"] = goal_i == 1 and factory.is_unlocked("constructor")
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("OPENINGTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
 ## Corner fit: the slider saves the player's value; Auto really goes back to automatic.
 func _settings_test() -> void:
 	for i in range(5):
@@ -4261,6 +4717,13 @@ func _save_test(phase: String) -> void:
 		_save_game()
 		var again = JSON.parse_string(FileAccess.get_file_as_string(save_path))
 		res["overwrite_saves"] = typeof(again) == TYPE_DICTIONARY and int(again["inv"]["wood"]) > w0 and again["placed"].size() == int(ex["placed"]) - 1
+	elif phase == "4":
+		var sm = _first("smelter")
+		res["old_save_loads"] = placed.size() == 4 and sm != null and int(inv.get("wood", 0)) == 17
+		res["old_goal_is_landfall"] = goal_i == 0
+		var w0 := int(inv.get("wood", 0))
+		_remove_placed(sm, false)
+		res["free_built_refunds_nothing"] = int(inv.get("wood", 0)) == w0 and int(inv.get("stone", 0)) == 5
 	else:
 		res["bad_save_fresh_start"] = _first("hub") != null and _first("smelter") == null and placed.size() > 50
 	var ok := true

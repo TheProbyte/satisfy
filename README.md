@@ -8,7 +8,30 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.11 (portrait)
+## Current build: v0.12 (portrait)
+
+**Production is real now.** Conveyors carry actual items, machines turn them into new ones, and
+everything you deliver to the **lighthouse** goes into the **stores** (shown under the goal card).
+
+- **Pump Drills** go on resource nodes (they click onto the nearest one; one drill per node). Ironsand
+  gives ironsand, copper nodes copper ore, clay banks clay, quarries stone. Rich nodes are faster.
+- **Woodcutter's Hut** gathers wood from the trees around it (more trees, faster; it never cuts them down).
+- **Stone Kiln** smelts whatever arrives: ironsand into iron ingots, copper ore into copper ingots,
+  later clay into bricks. **Press Works** turns iron ingots into plates or rods (tap it, then the
+  switch), later copper ingots into wire. **Sawmill** turns wood into planks.
+- Machines stand still when they're waiting; tap one to see why ("Waiting for ironsand",
+  "Output full - connect a conveyor", "Not on a node").
+- **Building costs** come out of the stores (shown on every card, red when you're short) and you get it
+  all back when you take something down, along with anything it was holding. Conveyors cost 1 wood per
+  2 tiles. Planting a tree costs what chopping it gives, so there's no free wood loop.
+- **Shipments:** the goal card is the next shipment to the mainland. When the stores have it, tap
+  **Ship it!**: the boat sails and you unlock new things.
+  1. **Landfall** (15 iron ingots): Press Works, Sawmill, Big Foundation
+  2. **Foothold** (20 iron plates, 10 iron rods, 20 planks): copper wire and bricks
+  3. **Harbor** (30 wire, 20 bricks, 30 iron plates): the Tide Mill and drive shafts come next update
+- A fresh island's supply crate starts you with 12 wood and 8 stone; chop and break rocks for the rest.
+
+## Earlier in v0.11
 
 **The island** is now 64 by 64 tiles (almost 7 times the old one): a forest of round broadleaf trees
 to the north-west, a meadow in the middle with the start pad, highlands to the north-east, a rocky

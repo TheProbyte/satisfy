@@ -1,0 +1,493 @@
+extends Node
+## The factory: items riding conveyors, machines crafting by recipe, drills on
+## resource nodes, the lighthouse collecting into the stores, building costs,
+## shipments and what they unlock.
+##
+## Belts carry a queue of items (front = closest to the end). Every frame items
+## slide forward and stop behind the one in front; the front item is handed to
+## whatever the belt ends in (a machine input, the lighthouse, or the next belt).
+## Machines run at a steady 10 ticks a second.
+
+const IL = preload("res://src/v4/island.gd")
+const P4 = preload("res://src/v4/props4.gd")
+const SH = preload("res://src/v4/shaders4.gd")
+
+const SPEED := 1.4          # tiles per second along a belt
+const SPACING := 0.45       # gap between items on a belt
+const TICK := 0.1
+const IN_MAX := 6           # items a machine holds per input
+const OUT_MAX := 4          # finished items a machine holds before it waits
+
+const ITEMS := {
+	"wood": ["Wood", Color("#b07a4a")],
+	"stone": ["Stone", Color("#a3a0b2")],
+	"fiber": ["Fiber", Color("#76b852")],
+	"ironsand": ["Ironsand", Color("#6f6a86")],
+	"copper_ore": ["Copper ore", Color("#e0874e")],
+	"clay": ["Clay", Color("#c9805a")],
+	"iron_ingot": ["Iron ingot", Color("#c9d0dc")],
+	"copper_ingot": ["Copper ingot", Color("#e8995c")],
+	"brick": ["Brick", Color("#c2603f")],
+	"plank": ["Plank", Color("#d9b07a")],
+	"iron_plate": ["Iron plate", Color("#aeb7c6")],
+	"iron_rod": ["Iron rod", Color("#8f98a8")],
+	"wire": ["Copper wire", Color("#e3a15f")],
+}
+
+## What each node gives a drill.
+const NODE_ITEM := {"ironsand": "ironsand", "copper": "copper_ore", "clay": "clay", "stone": "stone"}
+const DRILL_TIME := 2.5      # seconds per item (rich nodes are faster)
+const RICH_TIME := 1.5
+const WOODCUT_TIME := 4.0    # with four or more trees nearby
+const WOODCUT_RANGE := 3.5
+
+## Crafting recipes. "need" names an unlock the recipe waits for; "set" is a
+## choice the player makes on the machine (the Press makes plates or rods).
+const RECIPES := {
+	"smelter": [
+		{"in": {"ironsand": 1}, "out": {"iron_ingot": 1}, "time": 2.0},
+		{"in": {"copper_ore": 1}, "out": {"copper_ingot": 1}, "time": 2.0},
+		{"in": {"clay": 2}, "out": {"brick": 1}, "time": 3.0, "need": "bricks"},
+	],
+	"constructor": [
+		{"in": {"iron_ingot": 1}, "out": {"iron_plate": 1}, "time": 2.5, "set": "plates"},
+		{"in": {"iron_ingot": 1}, "out": {"iron_rod": 1}, "time": 2.0, "set": "rods"},
+		{"in": {"copper_ingot": 1}, "out": {"wire": 2}, "time": 2.5, "need": "wire"},
+	],
+	"sawmill": [
+		{"in": {"wood": 1}, "out": {"plank": 2}, "time": 3.0},
+	],
+}
+const MACHINES := ["miner", "woodcutter", "smelter", "constructor", "sawmill"]
+
+## Building costs (paid from the stores, refunded in full when taken down).
+const COSTS := {
+	"miner": {"wood": 6, "stone": 4},
+	"smelter": {"stone": 8, "wood": 4},
+	"woodcutter": {"wood": 8, "stone": 2},
+	"constructor": {"wood": 6, "stone": 4, "iron_ingot": 6},
+	"sawmill": {"wood": 6, "iron_ingot": 4},
+	"foundation": {"stone": 2},
+	"foundation2": {"stone": 6},
+	"lamp": {"wood": 2, "iron_ingot": 1},
+	"laundry": {"wood": 1, "fiber": 2},
+}
+const BELT_TILES_PER_WOOD := 2.0
+## What a fresh island's supply crate holds.
+const START_STORES := {"wood": 12, "stone": 8}
+
+## Built from the start; everything else comes with a shipment.
+const START_UNLOCKS := ["miner", "smelter", "woodcutter", "belt", "foundation", "lamp", "tree", "palm", "bush", "rock", "laundry"]
+
+var game
+var free_build := false      # tests and the demo factory build without paying
+var unlocked := {}           # key -> true
+var _acc := 0.0
+var _pool := {}              # item -> [MeshInstance3D] waiting to be reused
+var _meshes := {}
+var produced := {}           # item -> count made (drills, woodcutters, crafting)
+var delivered := {}          # item -> count that reached the lighthouse
+var dirty := false           # something worth saving happened
+
+
+func setup(g) -> void:
+	game = g
+	for k in START_UNLOCKS:
+		unlocked[k] = true
+
+
+# ---------------------------------------------------------------------------
+# Costs and unlocks
+# ---------------------------------------------------------------------------
+func cost_of(key: String, variant: int = 0) -> Dictionary:
+	if free_build:
+		return {}
+	if key in ["palm", "tree", "bush", "rock"]:
+		# planting costs exactly what chopping gives back: never a free profit
+		return game._nature_yield({"key": key, "var": variant})
+	return COSTS.get(key, {})
+
+
+func belt_cost(length: float) -> Dictionary:
+	if free_build:
+		return {}
+	return {"wood": maxi(1, int(ceil(length / BELT_TILES_PER_WOOD)))}
+
+
+## What's missing from the stores for a cost ({} when affordable).
+func missing(cost: Dictionary) -> Dictionary:
+	var out := {}
+	for it in cost:
+		var short: int = int(cost[it]) - int(game.inv.get(it, 0))
+		if short > 0:
+			out[it] = short
+	return out
+
+
+func pay(cost: Dictionary) -> bool:
+	if not missing(cost).is_empty():
+		return false
+	for it in cost:
+		game.inv[it] = int(game.inv.get(it, 0)) - int(cost[it])
+	game._goal_dirty = true
+	return true
+
+
+func refund(cost: Dictionary) -> void:
+	for it in cost:
+		game._add_inv(it, int(cost[it]))
+
+
+func is_unlocked(key: String) -> bool:
+	return free_build or unlocked.has(key)
+
+
+func recipe_ok(r: Dictionary) -> bool:
+	return not r.has("need") or unlocked.has("recipe:" + r["need"]) or free_build
+
+
+static func cost_text(cost: Dictionary) -> String:
+	var parts := []
+	for it in cost:
+		parts.append("%d %s" % [cost[it], ITEMS[it][0].to_lower()])
+	return ", ".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Machines
+# ---------------------------------------------------------------------------
+func is_machine(e: Dictionary) -> bool:
+	return e["key"] in MACHINES
+
+
+func state(e: Dictionary) -> Dictionary:
+	if not e.has("m"):
+		e["m"] = {"in": {}, "out": [], "prog": 0.0, "busy": null, "tick": 0.0, "status": "", "working": false,
+			"set": e.get("set", "plates"), "made": 0}
+	return e["m"]
+
+
+## The node a drill sits on (or null).
+func node_under(e: Dictionary) -> Variant:
+	for nd in game.nodes:
+		if (nd["pos"] as Vector2).distance_to(e["pos"]) < 0.3:
+			return nd
+	return null
+
+
+func drill_item(e: Dictionary) -> String:
+	var nd = node_under(e)
+	if nd != null:
+		return NODE_ITEM[nd["type"]]
+	# the old demo factory's drills stand beside their ore; tests use them
+	return e.get("product", "") if free_build else ""
+
+
+func trees_near(e: Dictionary) -> int:
+	var n := 0
+	for o in game.placed:
+		if o["key"] in ["tree", "palm"] and (o["pos"] as Vector2).distance_to(e["pos"]) < WOODCUT_RANGE:
+			n += 1
+	return n
+
+
+func _recipes_for(e: Dictionary) -> Array:
+	var out := []
+	var m := state(e)
+	for r in RECIPES.get(e["key"], []):
+		if not recipe_ok(r):
+			continue
+		if r.has("set") and r["set"] != m["set"]:
+			continue
+		out.append(r)
+	return out
+
+
+## Would this machine take one more of `item` right now?
+func accepts(e: Dictionary, item: String) -> bool:
+	if not is_machine(e):
+		return false
+	var m := state(e)
+	for r in _recipes_for(e):
+		if (r["in"] as Dictionary).has(item):
+			return int(m["in"].get(item, 0)) < IN_MAX
+	return false
+
+
+func _tick_machine(e: Dictionary, dt: float) -> void:
+	var m := state(e)
+	m["working"] = false
+	match e["key"]:
+		"miner":
+			var item := drill_item(e)
+			if item == "":
+				m["status"] = "Not on a node - move it onto ore, clay or stone"
+				return
+			var nd = node_under(e)
+			var period := RICH_TIME if nd != null and nd["rich"] else DRILL_TIME
+			_produce(e, m, item, period, dt)
+		"woodcutter":
+			var n := trees_near(e)
+			if n == 0:
+				m["status"] = "No trees nearby"
+				return
+			_produce(e, m, "wood", WOODCUT_TIME / minf(1.0, n / 4.0), dt)
+		_:
+			if m["busy"] == null:
+				for r in _recipes_for(e):
+					var ok := true
+					for it in r["in"]:
+						ok = ok and int(m["in"].get(it, 0)) >= int(r["in"][it])
+					if ok:
+						for it in r["in"]:
+							m["in"][it] = int(m["in"][it]) - int(r["in"][it])
+						m["busy"] = r
+						m["prog"] = 0.0
+						break
+			if m["busy"] == null:
+				var wants := []
+				for r in _recipes_for(e):
+					for it in r["in"]:
+						if not (ITEMS[it][0].to_lower() in wants):
+							wants.append(ITEMS[it][0].to_lower())
+				m["status"] = "Waiting for " + " or ".join(wants)
+				return
+			var rb: Dictionary = m["busy"]
+			if m["prog"] < rb["time"]:
+				m["prog"] += dt
+				m["working"] = true
+				m["status"] = "Making " + ITEMS[(rb["out"] as Dictionary).keys()[0]][0].to_lower()
+				return
+			var n_out := 0
+			for it in rb["out"]:
+				n_out += int(rb["out"][it])
+			if m["out"].size() + n_out > OUT_MAX:
+				m["status"] = "Output full - connect a conveyor to its output"
+				return
+			for it in rb["out"]:
+				for k in range(int(rb["out"][it])):
+					m["out"].append(it)
+				produced[it] = int(produced.get(it, 0)) + int(rb["out"][it])
+				m["made"] += int(rb["out"][it])
+			m["busy"] = null
+
+
+func _produce(e: Dictionary, m: Dictionary, item: String, period: float, dt: float) -> void:
+	if m["out"].size() >= OUT_MAX:
+		m["status"] = "Output full - connect a conveyor to its output"
+		return
+	m["tick"] += dt
+	m["working"] = true
+	m["status"] = "Making " + ITEMS[item][0].to_lower()
+	if m["tick"] >= period:
+		m["tick"] = 0.0
+		m["out"].append(item)
+		produced[item] = int(produced.get(item, 0)) + 1
+		m["made"] += 1
+
+
+func status_of(e: Dictionary) -> String:
+	if not is_machine(e):
+		return ""
+	return state(e)["status"]
+
+
+func cycle_setting(e: Dictionary) -> void:
+	var m := state(e)
+	m["set"] = "rods" if m["set"] == "plates" else "plates"
+	e["set"] = m["set"]
+	dirty = true
+
+
+## Everything a machine is holding (refunded when it's taken down).
+func contents(e: Dictionary) -> Dictionary:
+	var out := {}
+	if not e.has("m"):
+		return out
+	var m: Dictionary = e["m"]
+	for it in m["in"]:
+		if int(m["in"][it]) > 0:
+			out[it] = int(m["in"][it])
+	for it in m["out"]:
+		out[it] = int(out.get(it, 0)) + 1
+	if m["busy"] != null:
+		for it in m["busy"]["in"]:
+			out[it] = int(out.get(it, 0)) + int(m["busy"]["in"][it])
+	return out
+
+
+# ---------------------------------------------------------------------------
+# Belts
+# ---------------------------------------------------------------------------
+func on_belt_geometry(bl: Dictionary) -> void:
+	# cumulative lengths so items find their spot without walking the whole belt
+	var pts: Array = bl["pts"]
+	var cum := PackedFloat32Array()
+	cum.resize(pts.size())
+	var acc := 0.0
+	cum[0] = 0.0
+	for i in range(1, pts.size()):
+		acc += (pts[i] - pts[i - 1]).length()
+		cum[i] = acc
+	bl["cum"] = cum
+	if not bl.has("flow"):
+		bl["flow"] = []
+	var L: float = bl["len"]
+	# items already riding it stay on (a moved machine re-routes the belt)
+	var lim := L
+	for it in bl["flow"]:
+		it["s"] = minf(it["s"], lim)
+		lim = maxf(it["s"] - SPACING, 0.0)
+		it["c"] = 0
+
+
+## Take everything off a belt (they go back into the stores).
+func clear_belt(bl: Dictionary) -> Dictionary:
+	var out := {}
+	for it in bl.get("flow", []):
+		out[it["it"]] = int(out.get(it["it"], 0)) + 1
+		_release(it)
+	bl["flow"] = []
+	return out
+
+
+func _next_belt(bl: Dictionary) -> Variant:
+	for o in game.belts:
+		if o.get("from", -1) == bl["id"]:
+			return o
+	return null
+
+
+func _room_at_start(bl: Dictionary) -> bool:
+	var f: Array = bl.get("flow", [])
+	return f.is_empty() or f[f.size() - 1]["s"] >= SPACING
+
+
+func _push(bl: Dictionary, item: String, node = null) -> void:
+	if not bl.has("flow"):
+		bl["flow"] = []
+	var it := {"it": item, "s": 0.0, "c": 0, "n": node if node != null else _take(item)}
+	bl["flow"].append(it)
+
+
+## Hand the front item of a belt to whatever it ends in.
+func _deliver(bl: Dictionary, it: Dictionary) -> bool:
+	if bl["lb"] != null:
+		var e = game._entry_by_id(bl["lb"]["id"])
+		if e == null:
+			return false
+		if e["key"] == "hub":
+			game._add_inv(it["it"], 1)
+			delivered[it["it"]] = int(delivered.get(it["it"], 0)) + 1
+			dirty = true
+			_release(it)
+			return true
+		if accepts(e, it["it"]):
+			var m := state(e)
+			m["in"][it["it"]] = int(m["in"].get(it["it"], 0)) + 1
+			_release(it)
+			return true
+		return false
+	var nb = _next_belt(bl)
+	if nb != null and _room_at_start(nb):
+		_push(nb, it["it"], it["n"])
+		return true
+	return false
+
+
+func _move_items(dt: float) -> void:
+	for bl in game.belts:
+		var f: Array = bl.get("flow", [])
+		if f.is_empty():
+			continue
+		var L: float = bl["len"]
+		var lim := L
+		for it in f:
+			it["s"] = clampf(it["s"] + SPEED * dt, 0.0, maxf(lim, it["s"]))
+			lim = it["s"] - SPACING
+		if f[0]["s"] >= L - 0.001 and _deliver(bl, f[0]):
+			f.pop_front()
+
+
+func _feed_outputs() -> void:
+	for bl in game.belts:
+		if bl["la"] == null:
+			continue
+		var e = game._entry_by_id(bl["la"]["id"])
+		if e == null or not e.has("m"):
+			continue
+		var m: Dictionary = e["m"]
+		if not m["out"].is_empty() and _room_at_start(bl):
+			_push(bl, m["out"].pop_front())
+
+
+## Advance the whole factory by dt seconds (the game calls this every frame;
+## tests call it directly to fast-forward).
+func step(dt: float) -> void:
+	_move_items(dt)
+	_acc += dt
+	while _acc >= TICK:
+		_acc -= TICK
+		for e in game.placed:
+			if is_machine(e):
+				_tick_machine(e, TICK)
+		_feed_outputs()
+
+
+# ---------------------------------------------------------------------------
+# Item visuals (pooled, positioned from cumulative belt lengths)
+# ---------------------------------------------------------------------------
+func _take(item: String) -> MeshInstance3D:
+	var pool: Array = _pool.get(item, [])
+	if not pool.is_empty():
+		var n: MeshInstance3D = pool.pop_back()
+		n.visible = true
+		return n
+	if not _meshes.has(item):
+		_meshes[item] = P4.item_mesh(item)
+	var mi := MeshInstance3D.new()
+	mi.mesh = _meshes[item]
+	mi.material_override = SH.prop_material()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	game.world.add_child(mi)
+	return mi
+
+
+func _release(it: Dictionary) -> void:
+	var n = it.get("n")
+	if n == null or not is_instance_valid(n):
+		return
+	(n as Node3D).visible = false
+	if not _pool.has(it["it"]):
+		_pool[it["it"]] = []
+	_pool[it["it"]].append(n)
+	it["n"] = null
+
+
+func update_visuals() -> void:
+	for bl in game.belts:
+		var f: Array = bl.get("flow", [])
+		if f.is_empty():
+			continue
+		var pts: Array = bl["pts"]
+		var cum: PackedFloat32Array = bl["cum"]
+		var last := pts.size() - 1
+		for it in f:
+			var c: int = it["c"]
+			var s: float = it["s"]
+			while c < last - 1 and cum[c + 1] < s:
+				c += 1
+			it["c"] = c
+			var seg: float = cum[c + 1] - cum[c] if c < last else 0.0
+			var k := clampf((s - cum[c]) / seg, 0.0, 1.0) if seg > 0.0001 else 0.0
+			var p: Vector3 = (pts[c] as Vector3).lerp(pts[mini(c + 1, last)], k)
+			var n: Node3D = it["n"]
+			if n != null:
+				n.position = p + Vector3(0, 0.105, 0)
+
+
+func items_on_belts() -> int:
+	var n := 0
+	for bl in game.belts:
+		n += bl.get("flow", []).size()
+	return n

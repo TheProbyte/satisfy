@@ -418,6 +418,7 @@ var opt_i := 0
 var pref := []               # [da, db] the player flipped to (kept while adjusting)
 var state := 0               # 0 ok, 1 touching, 2 blocked
 var clears := []             # trees/bushes/rocks this belt would clear
+var cost := {}               # what this belt costs (by length)
 var why := ""
 var square := true           # right-angle routing (Satisfactory-style); off = smooth curve
 var snap_grid := true
@@ -755,6 +756,7 @@ func _validate() -> void:
 	state = 0
 	why = ""
 	clears = []
+	cost = {}
 	var L := length_of(pts)
 	if L < MIN_LEN:
 		state = 2
@@ -791,6 +793,11 @@ func _validate() -> void:
 				if o["kind"] == "nature" and not clears.has(rec):
 					clears.append(rec)   # belts clear trees and rocks in their way
 				break
+	cost = game.factory.belt_cost(L)
+	var miss: Dictionary = game.factory.missing(cost)
+	if not miss.is_empty():
+		state = 2
+		why = "Needs " + game.factory.cost_text(miss) + " more"
 
 
 func _draw_preview() -> void:
@@ -836,8 +843,13 @@ func build() -> void:
 	var carry := ""
 	if a_from != null:
 		carry = game.belt_item(a_from)
+	var price := cost.duplicate()
+	if not game.factory.pay(price):
+		game._toast("Needs " + game.factory.cost_text(game.factory.missing(price)) + " more")
+		return
 	game._clear_many(clears.duplicate())
 	var nb: Dictionary = game._build_belt(a, a_dir, a_y, a_link, b, b_dir, b_y, b_link, pts, carry, square)
+	nb["paid"] = price
 	if a_from != null:
 		nb["from"] = a_from["id"]
 	game._changed()
@@ -1030,11 +1042,12 @@ func _hint_text() -> String:
 		return why
 	if phase == "drawing":
 		return "Plugs into that input - lift your finger" if b_link != null else "Lift your finger to check it"
+	var price: String = (" - costs " + game.factory.cost_text(cost)) if not cost.is_empty() else ""
 	if state == 1:
 		if not clears.is_empty():
-			return "Clears %s" % game._clear_summary(clears)
-		return "Crosses something - you can still build it"
-	return "Drag the round ends to adjust, then tap the check"
+			return "Clears %s%s" % [game._clear_summary(clears), price]
+		return "Crosses something - you can still build it" + price
+	return "Adjust the round ends, then tap the check" + price
 
 
 func _build_ui() -> void:

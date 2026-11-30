@@ -22,6 +22,8 @@ const FOOT := {
 	"foundation2": [Vector2(2, 2), Vector2(1, 1)],
 	"hub": [Vector2(3, 3), Vector2(1.5, 1.5)],
 	"crate": [Vector2(1, 1), Vector2(0.5, 0.5)],
+	"woodcutter": [Vector2(1, 1), Vector2(0.5, 0.5)],
+	"sawmill": [Vector2(2, 2), Vector2(1, 1)],
 }
 ## Things you can move but never remove.
 const KEEP := ["hub", "crate"]
@@ -35,6 +37,8 @@ const PORTS := {
 	"hub": [{"p": Vector2(-1.5, -0.5), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(0.2, 1.5), "d": Vector2(0, 1), "k": "in"},
 		{"p": Vector2(1.5, -0.95), "d": Vector2(1, 0), "k": "in"}, {"p": Vector2(1.5, 0.05), "d": Vector2(1, 0), "k": "in"},
 		{"p": Vector2(0.7, -1.5), "d": Vector2(0, -1), "k": "in"}],
+	"woodcutter": [{"p": Vector2(0.5, -0.15), "d": Vector2(1, 0), "k": "out"}],
+	"sawmill": [{"p": Vector2(-1, 0.0), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(1, 0.3), "d": Vector2(1, 0), "k": "out"}],
 }
 ## Trees, bushes and rocks: movable, choppable, and cleared by anything built over them.
 const NATURE := ["palm", "tree", "bush", "rock"]
@@ -62,6 +66,9 @@ var multi := false        # a second finger joined this gesture: ignore it for t
 var snap_i := 0
 var on_foundation = null
 var clears := []          # nature this placement would clear on confirm
+var drill_node = null     # the resource node a drill ghost sits on
+var block_why := ""       # why it's red (shown in the hint)
+var cost := {}            # what building it costs (empty when moving)
 var ghost_var := 0        # variant of a new tree/bush/rock (so the ghost matches the result)
 
 var ghost: Node3D
@@ -230,10 +237,15 @@ func confirm() -> void:
 		game._move_placed(old, p, r, yy)
 		game._changed()
 		return
+	var price := cost.duplicate()
+	if not game.factory.pay(price):
+		game._toast("Needs " + game.factory.cost_text(game.factory.missing(price)) + " more")
+		return
 	cancel()
 	game._clear_many(clear_now)
 	var extra := {"var": ghost_var} if k in NATURE else {}
-	game._build_placed(k, p, r, yy, true, extra)
+	var built: Dictionary = game._build_placed(k, p, r, yy, true, extra)
+	built["paid"] = price
 	game._changed()
 
 
@@ -304,6 +316,17 @@ func _update() -> void:
 	var mag := _magnet(pos, size * 0.5, rot)
 	pos = mag[0]
 	rot = mag[1]
+	# drills click onto the nearest resource node
+	drill_node = null
+	if key == "miner":
+		var best := 1.4
+		for nd in game.nodes:
+			var d: float = (nd["pos"] as Vector2).distance_to(raw)
+			if d < best:
+				best = d
+				drill_node = nd
+		if drill_node != null:
+			pos = drill_node["pos"]
 	# New foundations click edge-to-edge onto nearby foundations.
 	if is_found:
 		var best := 1e9
@@ -327,7 +350,15 @@ func _update() -> void:
 		y = game.water_y() - 0.02
 	else:
 		y = game.gy(pos.x, pos.y)
+	block_why = ""
 	state = _check(pos, size, rot, is_found)
+	cost = {}
+	if editing == null and state != BLOCKED:
+		cost = game.factory.cost_of(key, ghost_var)
+		var miss: Dictionary = game.factory.missing(cost)
+		if not miss.is_empty():
+			state = BLOCKED
+			block_why = "Needs " + game.factory.cost_text(miss) + " more"
 	valid = state != BLOCKED
 	var tints := [Color(0.7, 1.0, 0.85), Color(1.0, 0.9, 0.45), Color(1.0, 0.5, 0.45)]
 	var edges := [Color(0.45, 1.0, 0.75), Color(1.0, 0.85, 0.3), Color(1.0, 0.45, 0.4)]
@@ -360,7 +391,12 @@ func _update() -> void:
 		if not clears.is_empty():
 			msg = "Clears %s" % game._clear_summary(clears)
 	elif state == BLOCKED:
-		msg = "Can't build here"
+		msg = block_why if block_why != "" else "Can't build here"
+	elif not cost.is_empty():
+		msg = "Costs " + game.factory.cost_text(cost)
+	if key == "miner" and drill_node != null and state != BLOCKED:
+		var nm: String = IL.NODE_NAMES[drill_node["type"]]
+		msg = "On %s%s" % [nm.to_lower(), (". Costs " + game.factory.cost_text(cost)) if not cost.is_empty() else ""]
 	hint.text = msg
 
 
@@ -373,8 +409,8 @@ func _magnet(p: Vector2, gh: Vector2, r: float) -> Array:
 	for o in game.obstacles:
 		if editing != null and o.get("rec") == editing:
 			continue
-		if o["kind"] == "belt" or o["kind"] == "nature":
-			continue   # belts re-route and trees are scattered: never a magnet
+		if o["kind"] == "belt" or o["kind"] == "nature" or o.has("node"):
+			continue   # belts re-route, trees and nodes are scattered: never a magnet
 		if (o["pos"] as Vector2).distance_to(p) > (o["half"] as Vector2).length() + gh.length() + 0.6:
 			continue
 		var orot: float = o["rot"]
@@ -463,6 +499,14 @@ func _check(p: Vector2, size: Vector2, r: float, is_found: bool) -> int:
 				return BLOCKED
 		elif e < IL.HIGH_WATER + 0.005 and on_foundation == null:
 			return BLOCKED
+	if key == "miner" and not game.factory.free_build:
+		if drill_node == null:
+			block_why = "Drills go on ore, clay or stone nodes"
+			return BLOCKED
+		for e in game.placed:
+			if e["key"] == "miner" and e != editing and (e["pos"] as Vector2).distance_to(drill_node["pos"]) < 0.3:
+				block_why = "This node already has a drill"
+				return BLOCKED
 	var st := OK
 	clears = []
 	var reach := half.length()
@@ -471,6 +515,13 @@ func _check(p: Vector2, size: Vector2, r: float, is_found: bool) -> int:
 		if (o["pos"] as Vector2).distance_to(p) > reach + (o["half"] as Vector2).length():
 			continue
 		if editing != null and o.get("rec") == editing:
+			continue
+		if o.has("node"):
+			if key == "miner" and o["node"] == drill_node:
+				continue   # the drill stands on it
+			if obb_overlap(p, half, r, o["pos"], o["half"], o["rot"]):
+				block_why = "That's a resource node - only drills go on it"
+				return BLOCKED
 			continue
 		if o["kind"] == "nature":
 			if not obb_overlap(p, half, r, o["pos"], o["half"], o["rot"]):

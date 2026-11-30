@@ -297,6 +297,72 @@ static func smelter(parent: Node3D, at: Vector3) -> Dictionary:
 	return r
 
 
+## Woodcutter's hut (1x1): a little log cabin with an axe in the chopping
+## block and a log pile. It gathers wood from the trees around it.
+static func woodcutter(parent: Node3D, at: Vector3) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	plinth(k, Vector3(0.5, 0.06, 0.5), 0.94, 0.94, 0.1)
+	# log walls
+	var c := Vector3(0.42, 0.06, 0.46)
+	for i in range(5):
+		var yy := 0.06 + i * 0.085
+		k.rod(Vector3(c.x - 0.28, yy + 0.04, c.z - 0.24), Vector3(c.x + 0.28, yy + 0.04, c.z - 0.24), 0.045, WOOD if i % 2 else WOOD.darkened(0.08), PLANKS, 8)
+		k.rod(Vector3(c.x - 0.28, yy + 0.04, c.z + 0.24), Vector3(c.x + 0.28, yy + 0.04, c.z + 0.24), 0.045, WOOD if i % 2 == 0 else WOOD.darkened(0.08), PLANKS, 8)
+		k.rod(Vector3(c.x - 0.26, yy + 0.08, c.z - 0.28), Vector3(c.x - 0.26, yy + 0.08, c.z + 0.28), 0.045, WOOD.darkened(0.04), PLANKS, 8)
+		k.rod(Vector3(c.x + 0.26, yy + 0.08, c.z - 0.28), Vector3(c.x + 0.26, yy + 0.08, c.z + 0.28), 0.045, WOOD.darkened(0.04), PLANKS, 8)
+	k.box(c + Vector3(0, 0.06, 0), Vector3(0.5, 0.4, 0.44), WOOD_D, PLANKS, 0.02)
+	door(k, c + Vector3(0, 0.06, 0.245), 0.14, 0.24, Vector3(0, 0, 1))
+	roof(k, c + Vector3(0, 0.5, 0), 0.7, 0.62, 0.3, ROOF_TEAL)
+	chimney(k, c + Vector3(0.18, 0.55, -0.12), 0.28)
+	r["smoke"].append(at + c + Vector3(0.18, 0.92, -0.12))
+	# log pile and chopping block by the door
+	for i in range(3):
+		k.rod(Vector3(0.62, 0.1 + i * 0.07, 0.78 + i * 0.0), Vector3(0.9, 0.1 + i * 0.07, 0.78), 0.04, Color("#9a6a40"), PLANKS, 8)
+	k.cyl(Vector3(0.2, 0.06, 0.84), 0.08, 0.1, Color("#a47a50"), PLANKS, -1.0, 0.01, 12)
+	k.rod(Vector3(0.2, 0.16, 0.84), Vector3(0.12, 0.34, 0.88), 0.012, Color("#7a5634"), PLAIN, 6)
+	k.box(Vector3(0.2, 0.16, 0.84), Vector3(0.08, 0.05, 0.015), Color("#7d8a93"), METAL, 0.005, Basis(Vector3.FORWARD, 0.4))
+	k.commit(n)
+	return r
+
+
+## Sawmill (2x2): an open timber shed with a big spinning saw, a log on the
+## bench and planks stacked at the side.
+static func sawmill(parent: Node3D, at: Vector3) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	plinth(k, Vector3(1, 0.06, 1), 1.9, 1.9, 0.14)
+	# timber frame posts and a shingle roof
+	for px in [0.3, 1.7]:
+		for pz in [0.35, 1.55]:
+			k.box(Vector3(px, 0.06, pz), Vector3(0.1, 0.95, 0.1), TIMBER, PLANKS, 0.02)
+	roof(k, Vector3(1.0, 1.0, 0.95), 1.75, 1.55, 0.42, ROOF_RED)
+	# the bench and a log on it
+	k.box(Vector3(1.0, 0.06, 0.95), Vector3(1.3, 0.34, 0.34), WOOD_D, PLANKS, 0.03)
+	k.rod(Vector3(0.42, 0.5, 0.95), Vector3(0.9, 0.5, 0.95), 0.1, Color("#a47a50"), PLANKS, 12)
+	k.cyl(Vector3(0.42, 0.5, 0.95), 0.1, 0.01, Color("#e2b98a"), PLAIN, -1.0, 0.0, 12, Basis(Vector3.FORWARD, PI / 2.0))
+	# plank stack
+	for i in range(4):
+		k.box(Vector3(1.55, 0.08 + i * 0.05, 1.45), Vector3(0.5, 0.04, 0.16), Color("#d9b07a") if i % 2 else Color("#cfa36c"), PLANKS, 0.01)
+	# brass housing for the saw and its drive wheel
+	k.box(Vector3(1.12, 0.4, 0.95), Vector3(0.12, 0.12, 0.5), BRASS, BRASSY, 0.02)
+	k.commit(n)
+	var saw := Node3D.new()
+	saw.position = Vector3(1.12, 0.62, 0.95)
+	n.add_child(saw)
+	var sk := _kit(-0.6)
+	sk.ao_floor = 0.9
+	sk.wheel(Vector3.ZERO, 0.26, 0.02, 16, Color("#c8d2d8"), METAL)
+	sk.cyl(Vector3(-0.025, 0, 0), 0.06, 0.05, BRASS, BRASSY, -1.0, 0.01, 12, Basis(Vector3.FORWARD, PI / 2.0))
+	sk.commit(saw)
+	saw.rotation.y = PI / 2.0
+	r["anim"].append({"kind": "spin", "node": saw, "axis": Vector3.BACK, "speed": 6.0})
+	r["steam"].append(at + Vector3(1.6, 1.3, 0.5))
+	return r
+
+
 static func constructor(parent: Node3D, at: Vector3) -> Dictionary:
 	var n := _node(parent, at)
 	var r := _rec(n)
@@ -833,9 +899,33 @@ static func item_mesh(kind: String) -> Mesh:
 		"iron_ingot":
 			k.box(Vector3.ZERO, Vector3(0.2, 0.08, 0.11), Color("#e4e8f0"), METAL, 0.03)
 			k.box(Vector3(0, 0.08, 0), Vector3(0.15, 0.02, 0.07), Color("#f4f6fa"), METAL, 0.008)
+		"copper_ingot":
+			k.box(Vector3.ZERO, Vector3(0.2, 0.08, 0.11), Color("#e8995c"), METAL, 0.03)
+			k.box(Vector3(0, 0.08, 0), Vector3(0.15, 0.02, 0.07), Color("#f2b07a"), METAL, 0.008)
 		"iron_plate":
 			k.box(Vector3.ZERO, Vector3(0.2, 0.035, 0.2), Color("#d4d9e4"), METAL, 0.012)
 			k.box(Vector3(0, 0.035, 0), Vector3(0.18, 0.03, 0.18), Color("#dfe3ec"), METAL, 0.01)
+		"iron_rod":
+			k.rod(Vector3(-0.12, 0.03, 0), Vector3(0.12, 0.03, 0), 0.025, Color("#aab3c2"), METAL, 8)
+			k.rod(Vector3(-0.12, 0.03, 0.06), Vector3(0.12, 0.03, 0.06), 0.025, Color("#9aa3b2"), METAL, 8)
+		"wire":
+			k.cyl(Vector3(0, 0.0, 0), 0.08, 0.07, Color("#e3a15f"), METAL, -1.0, 0.02, 14)
+			k.cyl(Vector3(0, 0.0, 0), 0.03, 0.08, Color("#8a6446"), PLAIN, -1.0, 0.005, 10)
+		"brick":
+			k.box(Vector3.ZERO, Vector3(0.2, 0.07, 0.1), Color("#c2603f"), STONEY, 0.015)
+		"plank":
+			k.box(Vector3.ZERO, Vector3(0.26, 0.04, 0.1), Color("#d9b07a"), PLANKS, 0.01)
+			k.box(Vector3(0, 0.04, 0), Vector3(0.24, 0.035, 0.09), Color("#cfa36c"), PLANKS, 0.01)
+		"wood":
+			k.rod(Vector3(-0.12, 0.05, 0), Vector3(0.12, 0.05, 0), 0.05, Color("#9a6a40"), PLANKS, 10)
+			k.cyl(Vector3(0.12, 0.05, 0), 0.048, 0.006, Color("#e2b98a"), PLAIN, -1.0, 0.0, 10, Basis(Vector3.FORWARD, PI / 2.0))
+		"stone":
+			k.lump(Vector3(0, 0.06, 0), 0.08, Color("#bcb7c4"), STONEY, Vector3(1.2, 0.8, 1.0), 0.3, 2.0)
+		"clay":
+			k.lump(Vector3(0, 0.05, 0), 0.08, Color("#c9805a"), PLAIN, Vector3(1.2, 0.7, 1.0), 0.2, 5.0)
+		"fiber":
+			for i in range(3):
+				k.rod(Vector3(-0.1, 0.03 + i * 0.015, -0.03 + i * 0.03), Vector3(0.1, 0.03 + i * 0.015, 0.03 - i * 0.03), 0.015, Color("#76b852"), PLAIN, 6)
 		"copper_ore":
 			k.lump(Vector3(0, 0.06, 0), 0.075, Color("#e0874e"), METAL, Vector3(1.2, 0.85, 1.0), 0.25, 3.0)
 		_:

@@ -26,7 +26,7 @@ const NODES := [
 	["ironsand", Vector2(20.5, 38.5), false],
 	["ironsand", Vector2(29.5, 47.0), false],
 	["ironsand", Vector2(43.0, 35.5), true],
-	["ironsand", Vector2(54.5, 45.0), false],
+	["ironsand", Vector2(55.0, 35.5), false],
 	["copper", Vector2(40.0, 30.5), false],
 	["copper", Vector2(45.5, 13.0), true],
 	["copper", Vector2(52.5, 19.0), false],
@@ -144,7 +144,12 @@ static func nodes(sample: Callable) -> Array:
 				for a in range(6):
 					var r := Vector2.from_angle(a * TAU / 6.0) * 0.75
 					ok = ok and sample.call(p.x + r.x, p.y + r.y) > HIGH_WATER + 0.02
-				if not ok:
+				# and dry ground on at least one side for the drill's conveyor
+				var side_ok := false
+				for a2 in range(4):
+					var q := p + Vector2.from_angle(a2 * PI / 2.0) * 1.9
+					side_ok = side_ok or sample.call(q.x, q.y) > HIGH_WATER + 0.02
+				if not ok or not side_ok:
 					continue
 				var score := p.distance_to(nd[1])
 				if want_beach and e > 0.62:
