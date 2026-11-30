@@ -3187,14 +3187,22 @@ func _shafts_of(e: Dictionary) -> Array:
 	return shafts.filter(func(sh): return sh["a"] == e["id"] or sh["b"] == e["id"])
 
 
+## Shafts ride above the ground, so they're picked by where they look on screen.
 func _shaft_at(screen: Vector2) -> Variant:
-	var hit := _screen_to_ground(screen)
-	var g := Vector2(hit.x, hit.z)
+	var best = null
+	var best_d := 18.0
 	for sh in shafts:
-		for o in sh["obs"]:
-			if placer._point_in(g, {"pos": o["pos"], "half": o["half"] + Vector2(0.05, 0.12), "rot": o["rot"]}):
-				return sh
-	return null
+		var p: Array = sh["pts"]
+		for i in range(1, p.size()):
+			var a: Vector3 = p[i - 1]
+			var b: Vector3 = p[i]
+			if cam.is_position_behind(a) or cam.is_position_behind(b):
+				continue
+			var d := Geometry2D.get_closest_point_to_segment(screen, cam.unproject_position(a), cam.unproject_position(b)).distance_to(screen)
+			if d < best_d:
+				best_d = d
+				best = sh
+	return best
 
 
 func _start_shaft() -> void:
@@ -3333,6 +3341,11 @@ func _icon_move(ci: Control, c: Vector2, r: float) -> void:
 
 
 func _tap_select(screen: Vector2) -> void:
+	var sh0 = _shaft_at(screen)
+	if sh0 != null:
+		var hp := _screen_to_ground(screen)
+		_select("shaft", sh0, Vector3(hp.x, (sh0["pts"][0] as Vector3).y + 0.15, hp.z))
+		return
 	var e = _placed_at(screen)
 	if e != null:
 		if e["key"] in PL.NATURE:
@@ -3349,11 +3362,6 @@ func _tap_select(screen: Vector2) -> void:
 	if bl != null:
 		var hit := _screen_to_ground(screen)
 		_select("belt", bl, hit + Vector3(0, 0.25, 0))
-		return
-	var sh = _shaft_at(screen)
-	if sh != null:
-		var hit2 := _screen_to_ground(screen)
-		_select("shaft", sh, Vector3(hit2.x, (sh["pts"][0] as Vector3).y + 0.15, hit2.z))
 		return
 	var nd = _node_at(screen)
 	if nd != null:
@@ -5277,7 +5285,7 @@ func _power_shot() -> void:
 	_build_shaft(gb, k2, true)
 	for k in [k1, k2]:
 		factory.state(k)["in"]["ironsand"] = 6
-	tide_pin = IL.HIGH_WATER
+	tide_pin = IL.LOW_WATER if _args.has("lowtide") else IL.HIGH_WATER
 	var c: Vector2 = (spot[0] as Vector2) + PL._rot2(Vector2(1.6, 0), spot[1])
 	target = Vector3(c.x, pad_y, c.y)
 	cur_target = target
@@ -5375,6 +5383,55 @@ func _power_test() -> void:
 	res["move_keeps_shaft"] = kept and shafts.size() == n_sh
 	_remove_placed(ks[2], false)
 	res["remove_takes_shaft"] = shafts.size() == n_sh - 1
+	# the tool by finger: drag knob to knob, lift (a preview, nothing built), move the end
+	# to another knob, a second finger cancels a half-drawn shaft, open ground starts nothing
+	var g2 := _build_placed("gearbox", base + Vector2(-3.0, -2.0), 0.0, gy(base.x, base.y), false)
+	var g3 := _build_placed("gearbox", base + Vector2(-3.0, 1.0), 0.0, gy(base.x, base.y), false)
+	target = Vector3(base.x - 2.0, pad_y, base.y - 0.5)
+	dist = 16.0
+	for i in range(40):
+		await get_tree().process_frame
+	_start_shaft()
+	var n0 := shafts.size()
+	var s_gb := cam.unproject_position(socket_of(gb))
+	var s_g2 := cam.unproject_position(socket_of(g2))
+	await _touch_ev(0, s_gb, true)
+	await _drag_ev([[0, s_gb, s_g2]])
+	await _touch_ev(0, s_g2, false)
+	res["finger_draw_previews"] = shaft_tool.phase == "edit" and shaft_tool.b_e == g2 and shafts.size() == n0
+	var hb = shaft_tool._end_screen("b")
+	var s_g3 := cam.unproject_position(socket_of(g3))
+	await _touch_ev(0, hb, true)
+	await _drag_ev([[0, hb, s_g3]])
+	await _touch_ev(0, s_g3, false)
+	res["finger_moves_end"] = shaft_tool.phase == "edit" and shaft_tool.b_e == g3
+	await _press(shaft_tool.build_btn)
+	res["finger_builds"] = shafts.size() == n0 + 1
+	await _touch_ev(0, s_g2, true)
+	await _drag_ev([[0, s_g2, s_g2 + Vector2(60, 20)]])
+	await _touch_ev(1, s_g2 + Vector2(120, -60), true)
+	await _drag_ev([[0, s_g2 + Vector2(60, 20), s_g2 + Vector2(80, 30)], [1, s_g2 + Vector2(120, -60), s_g2 + Vector2(160, -80)]])
+	await _touch_ev(1, s_g2 + Vector2(160, -80), false)
+	await _touch_ev(0, s_g2 + Vector2(80, 30), false)
+	res["second_finger_cancels"] = shaft_tool.phase == "idle" and shafts.size() == n0 + 1
+	var open_p := cam.unproject_position(Vector3(base.x - 6.0, pad_y, base.y + 4.0))
+	await _touch_ev(0, open_p, true)
+	await _drag_ev([[0, open_p, open_p + Vector2(70, 0)]])
+	await _touch_ev(0, open_p + Vector2(70, 0), false)
+	res["open_ground_builds_nothing"] = shaft_tool.phase == "idle" and shafts.size() == n0 + 1
+	shaft_tool.end()
+	# tapping a built shaft (where it looks on screen) selects it; Remove takes it down
+	var last_sh: Dictionary = shafts[shafts.size() - 1]
+	var mid3: Vector3 = ((last_sh["pts"][0] as Vector3) + (last_sh["pts"][last_sh["pts"].size() - 1] as Vector3)) * 0.5
+	if last_sh["pts"].size() == 3:
+		mid3 = ((last_sh["pts"][0] as Vector3) + (last_sh["pts"][1] as Vector3)) * 0.5
+	var s_mid := cam.unproject_position(mid3)
+	await _touch_ev(0, s_mid, true)
+	await _touch_ev(0, s_mid, false)
+	res["tap_selects_shaft"] = sel != null and sel["kind"] == "shaft" and sel["obj"] == last_sh
+	if sel != null and sel["kind"] == "shaft":
+		await _press(remove_btn)
+	res["remove_shaft"] = not shafts.has(last_sh)
 	# the bubble says what power a machine has
 	_select("building", ks[0], Vector3.ZERO)
 	res["bubble_power_line"] = bubble_sub.text.contains("speed")
