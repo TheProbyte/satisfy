@@ -24,7 +24,24 @@ const FOOT := {
 	"crate": [Vector2(1, 1), Vector2(0.5, 0.5)],
 	"woodcutter": [Vector2(1, 1), Vector2(0.5, 0.5)],
 	"sawmill": [Vector2(2, 2), Vector2(1, 1)],
+	"tidemill": [Vector2(2, 2), Vector2(1, 1)],
+	"gearbox": [Vector2(0.6, 0.6), Vector2(0.5, 0.5)],
 }
+## Drive-shaft sockets (the brass knobs), centre-relative like PORTS, and how
+## many shafts each takes. Kept apart from PORTS: they have no conveyor hood.
+const SOCKETS := {
+	"tidemill": [Vector2(-1.0, 0.0), 4],
+	"gearbox": [Vector2(0.0, 0.0), 4],
+	"miner": [Vector2(-0.15, 0.5), 2],
+	"woodcutter": [Vector2(-0.1, -0.5), 2],
+	"smelter": [Vector2(0.0, 1.0), 2],
+	"constructor": [Vector2(0.0, 1.0), 2],
+	"sawmill": [Vector2(0.0, 1.0), 2],
+}
+## Where a Tide Mill's wheel dips into the sea (centre-relative): at the end
+## of a short jetty, since the beaches shelve gently.
+const WHEEL := [Vector2(2.4, -0.35), Vector2(2.4, 0.35)]
+const WHEEL_WATER := 0.45
 ## Things you can move but never remove.
 const KEEP := ["hub", "crate"]
 # Machine ports in the footprint's own frame (centre-relative, before rotation).
@@ -443,7 +460,7 @@ func _magnet(p: Vector2, gh: Vector2, r: float) -> Array:
 	for o in game.obstacles:
 		if editing != null and o.get("rec") == editing:
 			continue
-		if o["kind"] == "belt" or o["kind"] == "nature" or o.has("node"):
+		if o["kind"] == "belt" or o["kind"] == "shaft" or o["kind"] == "nature" or o.has("node"):
 			continue   # belts re-route, trees and nodes are scattered: never a magnet
 		if (o["pos"] as Vector2).distance_to(p) > (o["half"] as Vector2).length() + gh.length() + 0.6:
 			continue
@@ -533,6 +550,12 @@ func _check(p: Vector2, size: Vector2, r: float, is_found: bool) -> int:
 				return BLOCKED
 		elif e < IL.HIGH_WATER + 0.005 and on_foundation == null:
 			return BLOCKED
+	if key == "tidemill":
+		for w in WHEEL:
+			var q: Vector2 = p + _rot2(w, r)
+			if game.sample.call(q.x, q.y) > WHEEL_WATER:
+				block_why = "Put it on the shore with its wheel in the sea"
+				return BLOCKED
 	if key == "miner" and not game.factory.free_build:
 		if drill_node == null:
 			block_why = "Drills go on ore, clay or stone nodes"
@@ -570,13 +593,15 @@ func _check(p: Vector2, size: Vector2, r: float, is_found: bool) -> int:
 			var mine: bool = (bl["la"] != null and bl["la"]["id"] == editing["id"]) or (bl["lb"] != null and bl["lb"]["id"] == editing["id"])
 			if mine:
 				continue
+		if editing != null and o.has("shaft") and (o["shaft"]["a"] == editing["id"] or o["shaft"]["b"] == editing["id"]):
+			continue
 		if o["kind"] == "foundation" and not is_found:
 			continue
 		if not obb_overlap(p, half, r, o["pos"], o["half"], o["rot"]):
 			continue
 		# Touching is fine (yellow). Only two solid things sitting inside each
 		# other is a hard "no"; conveyors never block.
-		if o["kind"] == "belt" or is_found != (o["kind"] == "foundation"):
+		if o["kind"] == "belt" or o["kind"] == "shaft" or is_found != (o["kind"] == "foundation"):
 			st = maxi(st, TOUCHING)
 			continue
 		var deep := _point_in(p, o) or _point_in(o["pos"], {"pos": p, "half": half, "rot": r})

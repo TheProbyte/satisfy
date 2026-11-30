@@ -786,6 +786,88 @@ static func supply(parent: Node3D, at: Vector3) -> Dictionary:
 	return r
 
 
+## Tide Mill (2x2 on the shore): a stone mill house with a big wooden water
+## wheel on its east side that dips into the sea. The tide turns it.
+static func tidemill(parent: Node3D, at: Vector3) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	plinth(k, Vector3(1, 0.06, 1), 1.9, 1.9, 0.14)
+	var c := Vector3(0.9, 0.06, 1.0)
+	k.box(c, Vector3(1.25, 0.95, 1.3), STONE, STONEY, 0.05)
+	timber_walls(k, c + Vector3(0, 0.95, 0), Vector3(1.25, 0.4, 1.3))
+	roof(k, c + Vector3(0, 1.35, 0), 1.5, 1.55, 0.6, ROOF_BLUE)
+	window(k, c + Vector3(-0.63, 0.55, 0.0), 0.26, 0.3, Vector3(-1, 0, 0), true, true)
+	door(k, c + Vector3(0, 0.0, 0.66), 0.3, 0.5, Vector3(0, 0, 1))
+	# axle housing through the east wall, and a little jetty out to the wheel
+	k.box(Vector3(1.58, 0.32, 1.0), Vector3(0.12, 0.24, 0.3), STONE_D, STONEY, 0.03)
+	k.rod(Vector3(1.5, 0.34, 1.0), Vector3(3.25, 0.34, 1.0), 0.06, IRON, METAL, 10)
+	for i in range(7):
+		k.box(Vector3(2.05 + i * 0.18, 0.12, 0.62), Vector3(0.16, 0.04, 0.28), WOOD if i % 2 else WOOD.darkened(0.08), PLANKS, 0.01)
+		k.box(Vector3(2.05 + i * 0.18, 0.12, 1.38), Vector3(0.16, 0.04, 0.28), WOOD if i % 2 == 0 else WOOD.darkened(0.08), PLANKS, 0.01)
+	for px in [2.0, 2.6, 3.15]:
+		for pz in [0.5, 1.5]:
+			k.cyl(Vector3(px, -0.6, pz), 0.045, 0.76, WOOD_D, PLAIN, -1.0, 0.01, 8)
+	k.box(Vector3(3.2, 0.12, 1.0), Vector3(0.12, 0.34, 1.1), WOOD_D, PLANKS, 0.02)
+	# brass gear box by the socket on the west side
+	k.box(Vector3(0.1, 0.06, 1.0), Vector3(0.2, 0.26, 0.3), BRASS, BRASSY, 0.03)
+	k.commit(n)
+	var wheel := Node3D.new()
+	wheel.position = Vector3(3.4, 0.34, 1.0)
+	n.add_child(wheel)
+	var wk := _kit(-1.0)
+	wk.ao_floor = 0.85
+	# rim, hub and paddles; the wheel's axis is x
+	for i in range(16):
+		var a0 := i * TAU / 16.0
+		var a1 := (i + 1) * TAU / 16.0
+		for side in [-0.14, 0.14]:
+			wk.rod(Vector3(side, cos(a0) * 0.62, sin(a0) * 0.62), Vector3(side, cos(a1) * 0.62, sin(a1) * 0.62), 0.03, WOOD_D, PLANKS, 6)
+	for i in range(8):
+		var a := i * TAU / 8.0
+		wk.rod(Vector3(0, 0, 0), Vector3(0, cos(a) * 0.6, sin(a) * 0.6), 0.025, WOOD, PLANKS, 6)
+		var pb := Basis(Vector3.RIGHT, -a)
+		wk.box(Vector3(0, cos(a) * 0.62, sin(a) * 0.62) - pb * Vector3(0, 0.08, 0), Vector3(0.3, 0.16, 0.04), WOOD, PLANKS, 0.01, pb)
+	wk.cyl(Vector3(-0.17, 0, 0), 0.1, 0.34, BRASS, BRASSY, -1.0, 0.02, 12, Basis(Vector3.FORWARD, PI / 2.0))
+	wk.commit(wheel)
+	r["anim"].append({"kind": "spin", "node": wheel, "axis": Vector3.RIGHT, "speed": 0.9})
+	r["steam"].append(at + Vector3(3.4, 0.05, 1.45))
+	return r
+
+
+## Gearbox: a small brass housing on a stone base with a gear turning on top.
+## Drive shafts branch and turn here.
+static func gearbox(parent: Node3D, at: Vector3) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	k.box(Vector3(0.5, 0.0, 0.5), Vector3(0.56, 0.12, 0.56), STONE_D, STONEY, 0.03)
+	k.box(Vector3(0.5, 0.12, 0.5), Vector3(0.36, 0.22, 0.36), BRASS, BRASSY, 0.04)
+	k.commit(n)
+	var g := Node3D.new()
+	g.position = Vector3(0.5, 0.36, 0.5)
+	n.add_child(g)
+	var gk := _kit(-0.4)
+	gk.ao_floor = 0.9
+	gk.wheel(Vector3.ZERO, 0.16, 0.04, 10, COPPER, METAL)
+	gk.commit(g)
+	g.rotation.z = PI / 2.0
+	r["anim"].append({"kind": "spin", "node": g, "axis": Vector3.UP, "speed": 1.6})
+	return r
+
+
+## The brass knobs drive shafts plug into. sockets: [local Vector2], centre = footprint centre.
+static func socket_knobs(parent: Node3D, sockets: Array, centre: Vector2, h: float) -> void:
+	var k := _kit(-0.1)
+	for sp in sockets:
+		var p: Vector2 = centre + sp
+		k.cyl(Vector3(p.x, 0.0, p.y), 0.05, h - 0.04, WOOD_D, PLAIN, -1.0, 0.01, 8)
+		k.cyl(Vector3(p.x, h - 0.06, p.y), 0.1, 0.08, BRASS, BRASSY, -1.0, 0.02, 14)
+		k.cyl(Vector3(p.x, h + 0.02, p.y), 0.05, 0.03, COPPER, METAL, -1.0, 0.01, 10)
+	if not sockets.is_empty():
+		k.commit(parent)
+
+
 ## Foundation platform (size s): sits on the ground, top at FOUND_TOP.
 const FOUND_TOP := 0.16
 

@@ -71,7 +71,18 @@ const COSTS := {
 	"foundation2": {"stone": 6},
 	"lamp": {"wood": 2, "iron_ingot": 1},
 	"laundry": {"wood": 1, "fiber": 2},
+	"tidemill": {"plank": 16, "brick": 10, "iron_plate": 6},
+	"gearbox": {"iron_plate": 2, "plank": 1},
 }
+const SHAFT_TILES_PER_PLANK := 2.0
+
+# --- power ------------------------------------------------------------------
+## A Tide Mill makes more power the higher the water is; machines on its
+## shafts run up to twice as fast. Unpowered machines just run at base speed,
+## and a network that's short slows everything on it evenly (never below base).
+const MILL_MAX := 8.0
+const MILL_MIN_SHARE := 0.4       # at low water a mill still gives 40%
+const DRAW := {"miner": 1.0, "woodcutter": 1.0, "smelter": 2.0, "constructor": 2.0, "sawmill": 2.0}
 const BELT_TILES_PER_WOOD := 2.0
 ## What a fresh island's supply crate holds.
 const START_STORES := {"wood": 12, "stone": 8}
@@ -214,8 +225,9 @@ func accepts(e: Dictionary, item: String) -> bool:
 	return false
 
 
-func _tick_machine(e: Dictionary, dt: float) -> void:
+func _tick_machine(e: Dictionary, dt0: float) -> void:
 	var m := state(e)
+	var dt := dt0 * mult_of(e)   # powered machines run faster
 	m["working"] = false
 	match e["key"]:
 		"miner":
@@ -233,43 +245,55 @@ func _tick_machine(e: Dictionary, dt: float) -> void:
 				return
 			_produce(e, m, "wood", WOODCUT_TIME / minf(1.0, n / 4.0), dt)
 		_:
-			if m["busy"] == null:
-				for r in _recipes_for(e):
-					var ok := true
-					for it in r["in"]:
-						ok = ok and int(m["in"].get(it, 0)) >= int(r["in"][it])
-					if ok:
+			var budget := dt   # time to spend this tick (left-over progress carries on)
+			while true:
+				if m["busy"] == null and not _start_craft(e, m):
+					var wants := []
+					for r in _recipes_for(e):
 						for it in r["in"]:
-							m["in"][it] = int(m["in"][it]) - int(r["in"][it])
-						m["busy"] = r
-						m["prog"] = 0.0
-						break
-			if m["busy"] == null:
-				var wants := []
-				for r in _recipes_for(e):
-					for it in r["in"]:
-						if not (ITEMS[it][0].to_lower() in wants):
-							wants.append(ITEMS[it][0].to_lower())
-				m["status"] = "Waiting for " + " or ".join(wants)
-				return
-			var rb: Dictionary = m["busy"]
-			if m["prog"] < rb["time"]:
-				m["prog"] += dt
+							if not (ITEMS[it][0].to_lower() in wants):
+								wants.append(ITEMS[it][0].to_lower())
+					m["status"] = "Waiting for " + " or ".join(wants)
+					m["prog"] = 0.0
+					return
+				var rb: Dictionary = m["busy"]
+				var need: float = rb["time"] - m["prog"]
+				if budget < need:
+					m["prog"] += budget
+					m["working"] = true
+					m["status"] = "Making " + ITEMS[(rb["out"] as Dictionary).keys()[0]][0].to_lower()
+					return
+				var n_out := 0
+				for it in rb["out"]:
+					n_out += int(rb["out"][it])
+				if m["out"].size() + n_out > OUT_MAX:
+					m["prog"] = rb["time"]
+					m["status"] = "Output full - connect a conveyor to its output"
+					return
+				budget -= need
 				m["working"] = true
-				m["status"] = "Making " + ITEMS[(rb["out"] as Dictionary).keys()[0]][0].to_lower()
-				return
-			var n_out := 0
-			for it in rb["out"]:
-				n_out += int(rb["out"][it])
-			if m["out"].size() + n_out > OUT_MAX:
-				m["status"] = "Output full - connect a conveyor to its output"
-				return
-			for it in rb["out"]:
-				for k in range(int(rb["out"][it])):
-					m["out"].append(it)
-				produced[it] = int(produced.get(it, 0)) + int(rb["out"][it])
-				m["made"] += int(rb["out"][it])
-			m["busy"] = null
+				for it in rb["out"]:
+					for k in range(int(rb["out"][it])):
+						m["out"].append(it)
+					produced[it] = int(produced.get(it, 0)) + int(rb["out"][it])
+					m["made"] += int(rb["out"][it])
+				m["busy"] = null
+				m["prog"] = 0.0
+
+
+## Take the inputs for the first recipe that has them (false if none does).
+func _start_craft(e: Dictionary, m: Dictionary) -> bool:
+	for r in _recipes_for(e):
+		var ok := true
+		for it in r["in"]:
+			ok = ok and int(m["in"].get(it, 0)) >= int(r["in"][it])
+		if ok:
+			for it in r["in"]:
+				m["in"][it] = int(m["in"][it]) - int(r["in"][it])
+			m["busy"] = r
+			m["prog"] = 0.0
+			return true
+	return false
 
 
 func _produce(e: Dictionary, m: Dictionary, item: String, period: float, dt: float) -> void:
@@ -280,7 +304,7 @@ func _produce(e: Dictionary, m: Dictionary, item: String, period: float, dt: flo
 	m["working"] = true
 	m["status"] = "Making " + ITEMS[item][0].to_lower()
 	if m["tick"] >= period:
-		m["tick"] = 0.0
+		m["tick"] -= period   # keep the remainder, so the rate is exact
 		m["out"].append(item)
 		produced[item] = int(produced.get(item, 0)) + 1
 		m["made"] += 1
@@ -428,10 +452,114 @@ func step(dt: float) -> void:
 	_acc += dt
 	while _acc >= TICK:
 		_acc -= TICK
+		_power_tick()
 		for e in game.placed:
 			if is_machine(e):
 				_tick_machine(e, TICK)
 		_feed_outputs()
+
+
+# ---------------------------------------------------------------------------
+# Power networks
+# ---------------------------------------------------------------------------
+var power_dirty := true
+var nets := []           # [{ids: [entry ids], mills: [entries], users: [entries], gen, use, s}]
+var _net_of := {}        # entry id -> net
+
+
+func cost_of_shaft(length: float) -> Dictionary:
+	if free_build:
+		return {}
+	return {"plank": maxi(1, int(ceil(length / SHAFT_TILES_PER_PLANK)))}
+
+
+## How much a mill makes right now (0..MILL_MAX), from the tide height.
+func mill_output() -> float:
+	return MILL_MAX * (MILL_MIN_SHARE + (1.0 - MILL_MIN_SHARE) * game.tide01())
+
+
+func _rebuild_nets() -> void:
+	power_dirty = false
+	nets = []
+	_net_of = {}
+	var parent := {}
+	var find := func(x: int) -> int:
+		var r := x
+		while parent.get(r, r) != r:
+			r = parent[r]
+		return r
+	for sh in game.shafts:
+		var ra: int = find.call(sh["a"])
+		var rb: int = find.call(sh["b"])
+		if ra != rb:
+			parent[ra] = rb
+	var groups := {}
+	for sh in game.shafts:
+		for id in [sh["a"], sh["b"]]:
+			var r: int = find.call(id)
+			if not groups.has(r):
+				groups[r] = {}
+			groups[r][id] = true
+	for r in groups:
+		var net := {"ids": groups[r].keys(), "mills": [], "users": [], "gen": 0.0, "use": 0.0, "s": 0.0, "shafts": []}
+		for id in net["ids"]:
+			var e = game._entry_by_id(id)
+			if e == null:
+				continue
+			if e["key"] == "tidemill":
+				net["mills"].append(e)
+			elif DRAW.has(e["key"]):
+				net["users"].append(e)
+			_net_of[id] = net
+		nets.append(net)
+	for sh in game.shafts:
+		var n = _net_of.get(sh["a"])
+		if n != null:
+			n["shafts"].append(sh)
+
+
+func _power_tick() -> void:
+	if power_dirty:
+		_rebuild_nets()
+	var out := mill_output()
+	for net in nets:
+		net["gen"] = out * net["mills"].size()
+		var use := 0.0
+		for e in net["users"]:
+			if e.has("m") and (e["m"]["working"] or e["m"]["busy"] != null):
+				use += DRAW[e["key"]]
+		net["use"] = use
+		net["s"] = 0.0 if net["mills"].is_empty() else (1.0 if use <= 0.0 else minf(1.0, net["gen"] / use))
+		for sh in net["shafts"]:
+			sh["s"] = net["s"] if not net["mills"].is_empty() else 0.0
+
+
+## Speed multiplier for a machine: 1 unpowered, up to 2 with plenty of power.
+func mult_of(e: Dictionary) -> float:
+	var net = _net_of.get(e["id"])
+	if net == null or net["mills"].is_empty():
+		return 1.0
+	return 1.0 + float(net["s"])
+
+
+func power_text(e: Dictionary) -> String:
+	if not DRAW.has(e["key"]):
+		return ""
+	var net = _net_of.get(e["id"])
+	if net == null:
+		return "Not on a drive shaft (runs at base speed)" if unlocked.has("shaft") else ""
+	if net["mills"].is_empty():
+		return "Its shaft has no Tide Mill"
+	var mlt := 1.0 + float(net["s"])
+	return ("Powered: %.1fx speed" % mlt) if net["s"] >= 0.99 else ("Power short: %.1fx speed" % mlt)
+
+
+func mill_text(e: Dictionary) -> String:
+	var net = _net_of.get(e["id"])
+	var made := mill_output()
+	var use: float = net["use"] if net != null else 0.0
+	var gen: float = net["gen"] if net != null else made
+	return "Making %.1f power (%s) - using %.1f of %.1f" % [made, game.tide_word(), use, gen]
 
 
 # ---------------------------------------------------------------------------

@@ -8,7 +8,24 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.12 (portrait)
+## Current build: v0.13 (portrait)
+
+**Power (unlocked by the Harbor shipment).**
+- **Tide Mill:** a stone mill on the shore with a water wheel at the end of a little jetty. It goes
+  where the wheel reaches the sea (picking it up jumps the ghost to the nearest shore spot that
+  works). It makes more power the higher the water: full at high tide, 40% at low tide.
+- **Drive shafts:** Power, then Drive Shaft. Drag from one brass knob to another: a Tide Mill, a
+  **Gearbox** (branches and turns shafts, four knobs) or a machine (every drill, hut, kiln, press and
+  sawmill has one). Shafts run straight or turn once through a gearbox at the corner (tap to flip).
+  They ride on posts, so they cross conveyors freely. 1 plank per 2 tiles.
+- **Machines never stop for lack of power.** On their own they run at base speed; on a shaft from a
+  Tide Mill they run up to **twice as fast**. If a mill has more machines than it can drive (say at
+  low tide), they all slow down together, never below base speed. Shafts visibly turn with the power.
+  Tap a machine to see its speed, or the mill for what it makes and what's being used.
+- **Lantern** shipment (60 plates, 60 wire, 40 bricks, 40 planks) comes after Harbor; the Assembler
+  and Foundry arrive next.
+
+## v0.12
 
 **Production is real now.** Conveyors carry actual items, machines turn them into new ones, and
 everything you deliver to the **lighthouse** goes into the **stores** (shown under the goal card).

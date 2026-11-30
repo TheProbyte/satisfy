@@ -12,12 +12,14 @@ const PL = preload("res://src/v4/placer.gd")
 const BeltSys = preload("res://src/v4/belts.gd")
 const IL = preload("res://src/v4/island.gd")
 const FX = preload("res://src/v4/factory.gd")
+const ShaftSys = preload("res://src/v4/shafts.gd")
 
 const N := IL.N
 const PAD := IL.PAD
 # UI layout (in UI units; the screen is 360 wide)
 const EDGE := 10.0                 # gap between the floating panels and the screen edges
 const BAR_H := 74.0                # bottom bar (dock / placing / conveyor tools)
+const SHAFT_H := 0.34              # drive shafts ride this high above a building's base
 const BAR_TOP := EDGE + BAR_H      # from the screen bottom to the top of the bar
 const DRAWER_TOP := BAR_TOP + 8.0 + 128.0
 const TIMES := [["Morning", 0.31], ["Noon", 0.47], ["Sunset", 0.775], ["Night", 0.0], ["Cycle", -1.0]]
@@ -106,7 +108,7 @@ func _ready() -> void:
 		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
 	# tests and screenshots use the old demo factory and never touch the real save
-	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
+	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
 		if _args.has(f):
 			starter = true
 	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest")
@@ -132,6 +134,14 @@ func _ready() -> void:
 					{"id": 3, "k": "smelter", "p": [29.0, 40.0], "r": 0.0, "y": 0.22, "pr": "iron_ingot", "v": 0},
 					{"id": 4, "k": "palm", "p": [26.0, 31.0], "r": 1.0, "y": 0.2, "pr": "", "v": 1}]}))
 			old.close()
+		if _args["savetest"] == "5":
+			var old5 := FileAccess.open(save_path, FileAccess.WRITE)
+			old5.store_string(JSON.stringify({"save": 1, "map": 1, "next_id": 3, "tier": 3, "goal": 3,
+				"unlocked": ["miner", "smelter", "woodcutter", "belt", "foundation", "lamp", "constructor", "sawmill", "foundation2", "recipe:wire", "recipe:bricks"],
+				"inv": {"wood": 50, "stone": 40, "plank": 40, "brick": 20, "iron_plate": 20}, "cam": [33.0, 37.0, 0.5, 24.0, 0.7], "time": 0, "sky": 0, "belts": [],
+				"placed": [{"id": 1, "k": "hub", "p": [33.5, 36.5], "r": 0.0, "y": 0.22, "pr": "", "v": 0},
+					{"id": 2, "k": "crate", "p": [30.5, 36.5], "r": 0.0, "y": 0.22, "pr": "", "v": 0}]}))
+			old5.close()
 		if _args["savetest"] == "3":
 			var bad := FileAccess.open(save_path, FileAccess.WRITE)
 			bad.store_string("{\"save\": 1, \"map\": 1, \"placed\": [{\"k\": \"hub\", \"p\": \"oops\"}], \"belts\": 7")
@@ -168,6 +178,9 @@ func _ready() -> void:
 	belt_tool = BeltSys.new()
 	add_child(belt_tool)
 	belt_tool.setup(self)
+	shaft_tool = preload("res://src/v4/shafts.gd").new()
+	add_child(shaft_tool)
+	shaft_tool.setup(self)
 	_build_bubble()
 	_set_progress(0.95, "Warming up")
 	# let every shader compile behind the loading screen
@@ -263,6 +276,10 @@ func _ready() -> void:
 		_factory_test()
 	if _args.has("updatetest"):
 		_update_test()
+	if _args.has("powertest"):
+		_power_test()
+	if _args.has("powershot"):
+		_power_shot()
 	if _args.has("econtest"):
 		_econ_test()
 	if _args.has("openingtest"):
@@ -887,6 +904,8 @@ func _process(dt: float) -> void:
 	rain = move_toward(rain, 1.0 if w == "Rain" or w == "Storm" else 0.0, dt * 0.7)
 	mist = move_toward(mist, 1.0 if w == "Mist" or w == "Storm" else 0.0, dt * 0.5)
 	water = 0.455 + 0.025 * sin(t * TAU / 70.0) + (0.008 if w == "Storm" else 0.0)
+	if tide_pin >= 0.0:
+		water = tide_pin
 	_update_camera(dt)
 	_update_sky()
 	SH.set_all("rain", rain)
@@ -1016,6 +1035,13 @@ func _animate(dt: float) -> void:
 		var own = a.get("owner")
 		if own != null and own.has("m") and not own["m"]["working"]:
 			continue   # idle machines stand still
+		if a["kind"] == "axle":
+			var sh: Dictionary = a["shaft"]
+			(a["node"] as Node3D).rotate_object_local(Vector3.RIGHT, 5.0 * float(sh.get("s", 0.0)) * dt)
+			continue
+		if own != null and own["key"] == "tidemill":
+			(a["node"] as Node3D).rotate(a["axis"], a["speed"] * (0.4 + 0.6 * tide01()) * dt)
+			continue
 		var n: Node3D = a["node"]
 		match a["kind"]:
 			"spin":
@@ -1245,7 +1271,7 @@ func _layout() -> void:
 	if view_slider_box:
 		view_slider_box.offset_top = -(bar_top + 230)
 		view_slider_box.offset_bottom = -(bar_top + 14)
-	for tool in [placer, belt_tool]:
+	for tool in [placer, belt_tool, shaft_tool]:
 		if tool != null and tool.hint != null:
 			tool.hint.offset_top = -(bar_top + 26)
 			tool.hint.offset_bottom = -(bar_top + 6)
@@ -1974,8 +2000,10 @@ const GOALS := [
 		"hint": "Pump Drill on ironsand, a Stone Kiln, conveyors to the lighthouse", "say": "Press Works, Sawmill, Big Foundation"},
 	{"name": "Foothold", "ship": {"iron_plate": 20, "iron_rod": 10, "plank": 20}, "unlocks": ["recipe:wire", "recipe:bricks"], "ores": ["ironsand"],
 		"hint": "Press Works makes plates or rods (tap it to switch); the Sawmill makes planks", "say": "copper wire and bricks"},
-	{"name": "Harbor", "ship": {"wire": 30, "brick": 20, "iron_plate": 30}, "unlocks": [], "ores": ["copper", "clay"],
-		"hint": "Copper ingots into the Press make wire; clay into the Kiln makes bricks", "say": "the Tide Mill and drive shafts (next update)"},
+	{"name": "Harbor", "ship": {"wire": 30, "brick": 20, "iron_plate": 30}, "unlocks": ["tidemill", "shaft", "gearbox"], "ores": ["copper", "clay"],
+		"hint": "Copper ingots into the Press make wire; clay into the Kiln makes bricks", "say": "the Tide Mill, drive shafts and gearboxes"},
+	{"name": "Lantern", "ship": {"iron_plate": 60, "wire": 60, "brick": 40, "plank": 40}, "unlocks": [], "ores": ["ironsand", "copper", "clay"],
+		"hint": "Put a Tide Mill on the shore and run drive shafts to your machines: powered, they work up to twice as fast", "say": "the Assembler and Foundry (next update)"},
 ]
 var goal_i := 0
 var goal_card: Control
@@ -2001,6 +2029,11 @@ func _ship() -> void:
 		inv[it] = int(inv[it]) - int(g["ship"][it])
 	for k in g["unlocks"]:
 		factory.unlocked[k] = true
+	if "shaft" in g["unlocks"]:
+		for e in placed:
+			if PL.SOCKETS.has(e["key"]) and not (e["key"] in ["tidemill", "gearbox"]):
+				var f: Array = PL.FOOT[e["key"]]
+				P4.socket_knobs(e["inner"], [PL.SOCKETS[e["key"]][0]], f[1], SHAFT_H)
 	goal_i += 1
 	_toast("%s shipped! Unlocked: %s" % [g["name"], g["say"]])
 	_buzz(40)
@@ -2209,7 +2242,7 @@ const CATALOG := {
 	"extract": [["miner", "Pump Drill", 5], ["woodcutter", "Woodcutter", 4], ["", "Kelp Raft", 0]],
 	"process": [["smelter", "Stone Kiln", 10], ["sawmill", "Sawmill", 8], ["constructor", "Press Works", 20]],
 	"logistics": [["belt", "Conveyor", 1], ["foundation", "Foundation", 2], ["foundation2", "Big Foundation", 6], ["lamp", "Lamp Post", 2]],
-	"power": [["", "Tide Mill", 0], ["", "Steam Pipe", 0]],
+	"power": [["tidemill", "Tide Mill", 8], ["shaft", "Drive Shaft", 1], ["gearbox", "Gearbox", 2], ["", "Spring Tower", 0]],
 	"decor": [["tree", "Tree", 0], ["palm", "Palm", 0], ["bush", "Flower Bush", 0], ["rock", "Boulder", 0], ["laundry", "Washing Line", 1]],
 }
 
@@ -2280,6 +2313,8 @@ func _build_prop(key: String, parent: Node3D, v: int = -1) -> Dictionary:
 		"hub": return P4.hub(parent, Vector3.ZERO)
 		"crate": return P4.supply(parent, Vector3.ZERO)
 		"woodcutter": return P4.woodcutter(parent, Vector3.ZERO)
+		"tidemill": return P4.tidemill(parent, Vector3.ZERO)
+		"gearbox": return P4.gearbox(parent, Vector3.ZERO)
 		"sawmill": return P4.sawmill(parent, Vector3.ZERO)
 		"foundation": return P4.foundation(parent, Vector3.ZERO, 1)
 		"foundation2": return P4.foundation(parent, Vector3.ZERO, 2)
@@ -2292,6 +2327,9 @@ func _build_prop_full(key: String, parent: Node3D, v: int = -1) -> Dictionary:
 	if PL.PORTS.has(key):
 		var f: Array = PL.FOOT[key]
 		parent.set_meta("hoods", P4.port_hoods(parent, PL.PORTS[key], f[1]))
+	if PL.SOCKETS.has(key) and key != "gearbox" and (factory == null or factory.is_unlocked("shaft")):
+		var f2: Array = PL.FOOT[key]
+		P4.socket_knobs(parent, [PL.SOCKETS[key][0]], f2[1], SHAFT_H)
 	return rec
 
 
@@ -2382,7 +2420,9 @@ func _card(card: Array) -> Control:
 		r3.add_child(turn)
 		var model := Node3D.new()
 		turn.add_child(model)
-		if key == "belt":
+		if key == "shaft":
+			_shaft_mesh(model, [Vector3(0, 0.3, 0.5), Vector3(1.2, 0.3, 0.5), Vector3(1.2, 0.3, 1.5)], null, 0.0)
+		elif key == "belt":
 			var bp := [Vector3(0, 0, 1.0), Vector3(0.9, 0, 1.0)]
 			for i in range(1, 9):
 				var ang := PI / 2.0 - i * PI / 16.0
@@ -2421,7 +2461,7 @@ func _card(card: Array) -> Control:
 		b.pressed.connect(func(): _toast("%s comes with the %s shipment" % [card[1], from]))
 		return b
 	# what it costs: little icons and numbers (red when the stores are short)
-	var cost: Dictionary = factory.belt_cost(2.0) if key == "belt" else factory.cost_of(key, 0)
+	var cost: Dictionary = factory.belt_cost(2.0) if key == "belt" else (factory.cost_of_shaft(2.0) if key == "shaft" else factory.cost_of(key, 0))
 	if not cost.is_empty():
 		var cr := HBoxContainer.new()
 		cr.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -2430,10 +2470,12 @@ func _card(card: Array) -> Control:
 		for it in cost:
 			cr.add_child(_item_icon(it, 10))
 			var short: bool = int(inv.get(it, 0)) < int(cost[it])
-			cr.add_child(_label(str(cost[it]) + ("/2 tiles" if key == "belt" else ""), 9, Color("#c0605a") if short else Color("#5a7478"), true))
+			cr.add_child(_label(str(cost[it]) + ("/2 tiles" if key in ["belt", "shaft"] else ""), 9, Color("#c0605a") if short else Color("#5a7478"), true))
 		v.add_child(cr)
 	if key == "belt":
 		b.pressed.connect(_start_belt)
+	elif key == "shaft":
+		b.pressed.connect(_start_shaft)
 	elif key != "":
 		b.pressed.connect(_start_placing.bind(key))
 	return b
@@ -2449,7 +2491,11 @@ func _toast(s: String) -> void:
 # ======================================================================
 var placer
 var belt_tool
+var shaft_tool
 var factory
+var shafts := []      # drive shafts: {id, a, b (entry ids), flip, pts, nodes, obs, paid, s}
+var _next_shaft_id := 1
+var tide_pin := -1.0  # tests pin the sea level
 var obstacles := []   # {pos: Vector2, half: Vector2, rot, kind, top, rec?, static?}
 var placed := []      # {key, pos, rot, y, pivot, obstacle}
 var dock: Control
@@ -2533,6 +2579,8 @@ func _move_placed(entry: Dictionary, pos: Vector2, rot: float, y: float) -> void
 	for bl in belts.duplicate():
 		if (bl["la"] != null and bl["la"]["id"] == entry["id"]) or (bl["lb"] != null and bl["lb"]["id"] == entry["id"]):
 			_reroute_belt(bl)
+	for sh in _shafts_of(entry):
+		_shaft_geometry(sh)
 	_refresh_occupancy()
 	var f: Array = PL.FOOT[entry["key"]]
 	_pop(pv, maxf(f[0].x, f[0].y))
@@ -2542,6 +2590,10 @@ func _remove_placed(entry: Dictionary, puff: bool) -> void:
 	obstacles.erase(entry["obstacle"])
 	placed.erase(entry)
 	_by_id.erase(entry["id"])
+	# its drive shafts come down too (and are refunded)
+	for sh in _shafts_of(entry):
+		_remove_shaft(sh)
+	factory.power_dirty = true
 	# taking something down gives back what it cost and anything it was holding
 	var held: Dictionary = factory.contents(entry)
 	for it in held:
@@ -2728,7 +2780,8 @@ func _save_game() -> void:
 	var d := {"save": SAVE_VERSION, "map": IL.MAP_VERSION, "next_id": _next_id, "next_belt": _next_belt_id,
 		"inv": inv, "goal": goal_i, "tier": goal_i, "unlocked": factory.unlocked.keys(),
 		"cam": [target.x, target.z, yaw, dist, view], "time": time_i, "sky": weather_i,
-		"placed": [], "belts": []}
+		"placed": [], "belts": [], "next_shaft": _next_shaft_id,
+		"shafts": shafts.map(func(sh): return {"id": sh["id"], "a": sh["a"], "b": sh["b"], "f": sh["flip"], "paid": sh.get("paid", {})})}
 	for e in placed:
 		var pe := {"id": e["id"], "k": e["key"], "p": _v2a(e["pos"]), "r": snappedf(e["rot"], 0.0001),
 			"y": snappedf(e["y"], 0.0001), "pr": e["product"], "v": e.get("var", 0)}
@@ -2789,6 +2842,13 @@ func _load_game_inner() -> bool:
 		return false
 	if typeof(d.get("placed")) != TYPE_ARRAY or typeof(d.get("belts")) != TYPE_ARRAY:
 		return false
+	# what's been shipped stays unlocked (applied first, so buildings get their shaft knobs)
+	if typeof(d.get("unlocked")) == TYPE_ARRAY:
+		for k in d["unlocked"]:
+			factory.unlocked[str(k)] = true
+	for gi in range(clampi(int(d.get("tier", 0)), 0, GOALS.size())):
+		for k in GOALS[gi]["unlocks"]:
+			factory.unlocked[k] = true
 	var n := 0
 	for pe in d["placed"]:
 		if typeof(pe) != TYPE_DICTIONARY or not PL.FOOT.has(str(pe.get("k", ""))):
@@ -2839,6 +2899,18 @@ func _load_game_inner() -> bool:
 					bl["flow"][bl["flow"].size() - 1]["s"] = sv
 					lim = maxf(sv - FX.SPACING, 0.0)
 		_next_belt_id = maxi(_next_belt_id, bl["id"] + 1)
+	if typeof(d.get("shafts")) == TYPE_ARRAY:
+		for se in d["shafts"]:
+			if typeof(se) != TYPE_DICTIONARY:
+				continue
+			var sa = _entry_by_id(int(se.get("a", -1)))
+			var sb = _entry_by_id(int(se.get("b", -1)))
+			if sa == null or sb == null or not PL.SOCKETS.has(sa["key"]) or not PL.SOCKETS.has(sb["key"]):
+				continue
+			var shl := _build_shaft(sa, sb, bool(se.get("f", false)), _clean_cost(se.get("paid")))
+			shl["id"] = int(se.get("id", shl["id"]))
+			_next_shaft_id = maxi(_next_shaft_id, shl["id"] + 1)
+		_next_shaft_id = maxi(_next_shaft_id, int(d.get("next_shaft", 1)))
 	_next_id = maxi(_next_id, int(d.get("next_id", 1)))
 	_next_belt_id = maxi(_next_belt_id, int(d.get("next_belt", 1)))
 	if typeof(d.get("inv")) == TYPE_DICTIONARY:
@@ -2847,9 +2919,6 @@ func _load_game_inner() -> bool:
 				inv[it] = int(d["inv"][it])
 	# saves from before shipments start at the first one
 	goal_i = clampi(int(d.get("tier", 0)), 0, GOALS.size())
-	if typeof(d.get("unlocked")) == TYPE_ARRAY:
-		for k in d["unlocked"]:
-			factory.unlocked[str(k)] = true
 	var cm = d.get("cam")
 	if cm is Array and cm.size() == 5:
 		target = Vector3(float(cm[0]), pad_y, float(cm[1]))
@@ -2945,6 +3014,21 @@ func belt_item(bl: Dictionary) -> String:
 	return bl.get("carry", "")
 
 
+## 0 at low water, 1 at high water.
+func tide01() -> float:
+	return clampf((water - IL.LOW_WATER) / (IL.HIGH_WATER - IL.LOW_WATER), 0.0, 1.0)
+
+
+func tide_word() -> String:
+	var tv := tide01()
+	var rising := cos(t * TAU / 70.0) > 0.0
+	if tv > 0.8:
+		return "high tide"
+	if tv < 0.2:
+		return "low tide"
+	return "tide rising" if rising else "tide falling"
+
+
 func water_y() -> float:
 	return (water - W4.BASE_E) * W4.Y_SCALE
 
@@ -2989,6 +3073,139 @@ func _remove_belt(bl: Dictionary) -> void:
 	_refresh_occupancy()
 
 
+# --- drive shafts ---------------------------------------------------------------
+## Where a building's brass knob is, in the world.
+func socket_of(e: Dictionary) -> Vector3:
+	var sk: Array = PL.SOCKETS[e["key"]]
+	var p: Vector2 = e["pos"] + PL._rot2(sk[0], e["rot"])
+	return Vector3(p.x, e["y"] + SHAFT_H, p.y)
+
+
+func socket_room(e: Dictionary) -> bool:
+	if not PL.SOCKETS.has(e["key"]):
+		return false
+	var n := 0
+	for sh in shafts:
+		if sh["a"] == e["id"] or sh["b"] == e["id"]:
+			n += 1
+	return n < int(PL.SOCKETS[e["key"]][1])
+
+
+func _build_shaft(ea: Dictionary, eb: Dictionary, flip: bool, paid: Dictionary = {}) -> Dictionary:
+	var sh := {"id": _next_shaft_id, "a": ea["id"], "b": eb["id"], "flip": flip, "paid": paid, "s": 0.0, "nodes": [], "obs": []}
+	_next_shaft_id += 1
+	shafts.append(sh)
+	_shaft_geometry(sh)
+	factory.power_dirty = true
+	return sh
+
+
+func _shaft_geometry(sh: Dictionary) -> void:
+	for n in sh["nodes"]:
+		if is_instance_valid(n):
+			n.queue_free()
+	for o in sh["obs"]:
+		obstacles.erase(o)
+	anims = anims.filter(func(a): return a.get("shaft") != sh)
+	var ea = _entry_by_id(sh["a"])
+	var eb = _entry_by_id(sh["b"])
+	if ea == null or eb == null:
+		sh["pts"] = []
+		sh["nodes"] = []
+		sh["obs"] = []
+		return
+	sh["pts"] = ShaftSys.route(socket_of(ea), socket_of(eb), sh["flip"])
+	var holder := Node3D.new()
+	world.add_child(holder)
+	sh["nodes"] = [holder]
+	_shaft_mesh(holder, sh["pts"], sh)
+	sh["obs"] = ShaftSys.obstacles_for(sh["pts"])
+	for o in sh["obs"]:
+		o["shaft"] = sh
+		obstacles.append(o)
+
+
+## Axles (one spinning node per straight run), posts down to the ground and a
+## gearbox at each corner.
+func _shaft_mesh(parent: Node3D, pts: Array, sh, flat_ground: float = -100.0) -> void:
+	var k := Kit.new()
+	k.base_y = (pts[0] as Vector3).y - 0.5
+	for i in range(1, pts.size()):
+		var a: Vector3 = pts[i - 1]
+		var b: Vector3 = pts[i]
+		var L := a.distance_to(b)
+		var dir := (b - a).normalized()
+		var axle := Node3D.new()
+		axle.position = (a + b) * 0.5
+		axle.basis = Basis(dir, Vector3.UP, dir.cross(Vector3.UP).normalized())
+		parent.add_child(axle)
+		var ak := Kit.new()
+		ak.base_y = -0.6
+		ak.ao_floor = 0.9
+		ak.rod(Vector3(-L * 0.5, 0, 0), Vector3(L * 0.5, 0, 0), 0.042, Color("#a47a50"), P4.PLANKS, 8)
+		# brass collars and a painted key so you can see it turn
+		var x := -L * 0.5 + 0.25
+		while x < L * 0.5 - 0.1:
+			ak.rod(Vector3(x - 0.03, 0, 0), Vector3(x + 0.03, 0, 0), 0.055, P4.BRASS, P4.BRASSY, 10)
+			ak.box(Vector3(x + 0.12, 0.032, 0), Vector3(0.12, 0.022, 0.03), Color("#d9605a"), P4.PLAIN, 0.005)
+			x += 0.6
+		ak.commit(axle)
+		if sh != null:
+			anims.append({"kind": "axle", "node": axle, "shaft": sh})
+		# posts
+		var along := 0.45
+		while along < L - 0.2:
+			var pp := a + dir * along
+			var g := gy(pp.x, pp.z) if flat_ground < -50.0 else flat_ground
+			k.box(Vector3(pp.x, g, pp.z), Vector3(0.07, maxf(0.05, pp.y - g - 0.03), 0.07), P4.WOOD_D, P4.PLANKS, 0.01)
+			along += 1.1
+	for i in range(1, pts.size() - 1):
+		var c: Vector3 = pts[i]
+		k.box(c - Vector3(0, 0.1, 0), Vector3(0.2, 0.2, 0.2), P4.BRASS, P4.BRASSY, 0.03)
+		var g2 := gy(c.x, c.z) if flat_ground < -50.0 else flat_ground
+		k.box(Vector3(c.x, g2, c.z), Vector3(0.09, maxf(0.05, c.y - g2 - 0.1), 0.09), P4.WOOD_D, P4.PLANKS, 0.01)
+	k.commit(parent)
+
+
+func _remove_shaft(sh: Dictionary, refund: bool = true) -> void:
+	shafts.erase(sh)
+	for n in sh["nodes"]:
+		if is_instance_valid(n):
+			n.queue_free()
+	for o in sh["obs"]:
+		obstacles.erase(o)
+	anims = anims.filter(func(a): return a.get("shaft") != sh)
+	if refund:
+		factory.refund(sh.get("paid", {}))
+	if not sh["pts"].is_empty():
+		var mid: Vector3 = sh["pts"][sh["pts"].size() / 2]
+		_dust(mid, 0.25)
+	factory.power_dirty = true
+
+
+func _shafts_of(e: Dictionary) -> Array:
+	return shafts.filter(func(sh): return sh["a"] == e["id"] or sh["b"] == e["id"])
+
+
+func _shaft_at(screen: Vector2) -> Variant:
+	var hit := _screen_to_ground(screen)
+	var g := Vector2(hit.x, hit.z)
+	for sh in shafts:
+		for o in sh["obs"]:
+			if placer._point_in(g, {"pos": o["pos"], "half": o["half"] + Vector2(0.05, 0.12), "rot": o["rot"]}):
+				return sh
+	return null
+
+
+func _start_shaft() -> void:
+	if not factory.is_unlocked("shaft"):
+		_toast("Drive shafts come with the Harbor shipment")
+		return
+	_close_drawer()
+	_placing_changed(true)
+	shaft_tool.begin()
+
+
 func _belt_at(screen: Vector2) -> Variant:
 	var hit := _screen_to_ground(screen)
 	var g := Vector2(hit.x, hit.z)
@@ -3007,7 +3224,7 @@ func _close_belt_bar() -> void:
 # --- selection bubble: tap something, act on it right where it is ----------
 const NAMES := {"miner": "Pump Drill", "harvester": "Kelp Raft", "smelter": "Stone Kiln", "constructor": "Press Works",
 	"lamp": "Lamp Post", "laundry": "Washing Line", "foundation": "Foundation", "foundation2": "Big Foundation",
-	"hub": "Lighthouse", "crate": "Supply Crate", "woodcutter": "Woodcutter's Hut", "sawmill": "Sawmill", "tree": "Tree", "palm": "Palm", "bush": "Flower Bush", "rock": "Boulder"}
+	"hub": "Lighthouse", "crate": "Supply Crate", "woodcutter": "Woodcutter's Hut", "sawmill": "Sawmill", "tidemill": "Tide Mill", "gearbox": "Gearbox", "tree": "Tree", "palm": "Palm", "bush": "Flower Bush", "rock": "Boulder"}
 var sel = null             # {kind: nature|building|belt|node, obj, at: Vector3}
 var bubble: PanelContainer
 var bubble_tail: Control
@@ -3062,6 +3279,8 @@ func _build_bubble() -> void:
 			return
 		if sel["kind"] == "belt":
 			_remove_belt(sel["obj"])
+		elif sel["kind"] == "shaft":
+			_remove_shaft(sel["obj"])
 		elif sel["kind"] == "building":
 			_remove_placed(sel["obj"], true)
 		_deselect()
@@ -3131,6 +3350,11 @@ func _tap_select(screen: Vector2) -> void:
 		var hit := _screen_to_ground(screen)
 		_select("belt", bl, hit + Vector3(0, 0.25, 0))
 		return
+	var sh = _shaft_at(screen)
+	if sh != null:
+		var hit2 := _screen_to_ground(screen)
+		_select("shaft", sh, Vector3(hit2.x, (sh["pts"][0] as Vector3).y + 0.15, hit2.z))
+		return
 	var nd = _node_at(screen)
 	if nd != null:
 		_select("node", nd, Vector3(nd["pos"].x, gy(nd["pos"].x, nd["pos"].y) + 0.45, nd["pos"].y))
@@ -3143,7 +3367,7 @@ func _select(kind: String, obj, at: Vector3) -> void:
 	selected_belt = obj if kind == "belt" else null
 	axe_btn.visible = kind == "nature"
 	move_btn.visible = kind == "nature" or kind == "building"
-	remove_btn.visible = kind == "belt" or (kind == "building" and not (obj["key"] in PL.KEEP))
+	remove_btn.visible = kind == "belt" or kind == "shaft" or (kind == "building" and not (obj["key"] in PL.KEEP))
 	set_btn.visible = kind == "building" and obj["key"] == "constructor"
 	_select_text()
 	bubble.reset_size()
@@ -3167,6 +3391,13 @@ func _select_text() -> void:
 			var st: String = factory.status_of(obj)
 			if obj["key"] == "hub":
 				st = "Everything delivered here goes into the stores"
+			elif obj["key"] == "tidemill":
+				st = factory.mill_text(obj)
+			elif obj["key"] == "gearbox":
+				st = "Branches and turns drive shafts"
+			var pw: String = factory.power_text(obj)
+			if pw != "" and st != "":
+				st += "\n" + pw
 			bubble_sub.text = st if st != "" else ("Move it, or take it down" if remove_btn.visible else "Move it anywhere")
 			if set_btn.visible:
 				set_btn.text = "  Iron into: %s  " % ("plates" if factory.state(obj)["set"] == "plates" else "rods")
@@ -3174,6 +3405,10 @@ func _select_text() -> void:
 			bubble_title.text = "Conveyor"
 			var fl: Array = obj.get("flow", [])
 			bubble_sub.text = ("Carrying %d %s" % [fl.size(), ITEMS[fl[0]["it"]][0].to_lower()]) if not fl.is_empty() else "Empty for now"
+		"shaft":
+			bubble_title.text = "Drive Shaft"
+			var spd := float(obj.get("s", 0.0))
+			bubble_sub.text = ("Turning (%.0f%% power)" % (spd * 100.0)) if spd > 0.01 else "Still - no Tide Mill on this line"
 		"node":
 			var nm: String = IL.NODE_NAMES[obj["type"]]
 			bubble_title.text = ("Rich " + nm.to_lower()) if obj["rich"] else nm
@@ -3202,6 +3437,8 @@ func _update_bubble() -> void:
 			alive = placed.has(sel["obj"])
 		"belt":
 			alive = belts.has(sel["obj"])
+		"shaft":
+			alive = shafts.has(sel["obj"])
 	if not alive:
 		_deselect()
 		return
@@ -3463,8 +3700,8 @@ func _refresh_occupancy() -> void:
 	occ_img.fill(Color.BLACK)
 	var px := 1.0 / OCC_RES
 	for o in obstacles:
-		if o["kind"] == "nature":
-			continue   # grass grows right up to trees and rocks
+		if o["kind"] == "nature" or o["kind"] == "shaft":
+			continue   # grass grows right up to trees and rocks, and under shafts
 		var h: Vector2 = o["half"] + Vector2(0.04, 0.04)
 		var r: float = o["rot"]
 		var ext := absf(h.x * cos(r)) + absf(h.y * sin(r))
@@ -3560,6 +3797,8 @@ func _active_tool():
 		return placer
 	if belt_tool != null and belt_tool.active:
 		return belt_tool
+	if shaft_tool != null and shaft_tool.active:
+		return shaft_tool
 	return null
 
 
@@ -3570,6 +3809,13 @@ func _start_placing(key: String) -> void:
 	_close_drawer()
 	_placing_changed(true)
 	placer.begin(key)
+	if key == "tidemill":
+		var spot = _shore_spot(Vector2(target.x, target.z))
+		if spot != null:
+			placer.raw = spot[0]
+			placer.raw_rot = spot[1]
+			placer._update()
+			target = Vector3(spot[0].x, pad_y, spot[0].y)
 	if key == "miner":
 		# drills only go on nodes: start on the nearest free one and glide the view there
 		var here := Vector2(target.x, target.z)
@@ -3587,6 +3833,43 @@ func _start_placing(key: String) -> void:
 			placer.raw = best["pos"]
 			placer._update()
 			target = Vector3(best["pos"].x, pad_y, best["pos"].y)
+
+
+## The nearest shore spot (and turn) where a Tide Mill fits: [pos, rot] or null.
+## A cheap terrain check first, then the real placement rules.
+func _shore_spot(from: Vector2) -> Variant:
+	var cands := []
+	for y in range(2, N - 2):
+		for x in range(2, N - 2):
+			var p := Vector2(x + 0.5, y + 0.5)
+			if p.distance_to(from) > 22.0:
+				continue
+			if sample.call(p.x, p.y) < IL.HIGH_WATER + 0.02:
+				continue
+			for k in range(4):
+				var r := k * PI / 2.0
+				var w: Vector2 = p + PL._rot2(Vector2(2.4, 0), r)
+				if sample.call(w.x, w.y) < PL.WHEEL_WATER - 0.005:
+					cands.append([p, r, p.distance_to(from)])
+	cands.sort_custom(func(a, b): return a[2] < b[2])
+	var mine: bool = not (placer.active and placer.key == "tidemill")
+	if mine:
+		placer.begin("tidemill")
+	var found = null
+	var tried := 0
+	for c in cands:
+		tried += 1
+		if tried > 60:
+			break
+		placer.raw = c[0]
+		placer.raw_rot = c[1]
+		placer._update()
+		if placer.state != placer.BLOCKED or placer.block_why.begins_with("Needs"):
+			found = [placer.pos, placer.rot]
+			break
+	if mine:
+		placer.cancel(false)
+	return found
 
 
 func _node_drilled(nd: Dictionary) -> bool:
@@ -4898,6 +5181,45 @@ func _harbor_test() -> void:
 	print("HARBOR harbor goods after %d s: %s" % [int(t3), {"wire": inv.get("wire", 0), "bricks": inv.get("brick", 0), "plates": inv.get("iron_plate", 0)}])
 	await _press(ship_btn)
 	res["harbor"] = goal_i == 3
+	res["power_unlocked"] = factory.is_unlocked("tidemill") and factory.is_unlocked("shaft") and factory.is_unlocked("gearbox")
+	# Lantern: a Tide Mill on the shore (paid for), shafts to the slow brick line and a Press
+	_run_until({"brick": 10, "plank": 40, "iron_plate": 10}, 600.0)
+	var mspot = _shore_spot(hub["pos"])
+	var mill = null
+	if mspot != null:
+		_start_placing("tidemill")
+		placer.raw = mspot[0]
+		placer.raw_rot = mspot[1]
+		placer._update()
+		if placer.state != placer.BLOCKED:
+			placer.confirm()
+			mill = placed[placed.size() - 1]
+		else:
+			print("mill refused: ", placer.block_why)
+			placer.cancel()
+	res["mill_built_paid"] = mill != null and mill["key"] == "tidemill"
+	var powered := 0
+	if mill != null:
+		_start_shaft()
+		for tgt in [k4, d4, p1, k1]:
+			if tgt == null or not socket_room(mill):
+				continue
+			for fl in [false, true]:
+				shaft_tool.draw_between(mill, tgt)
+				if fl:
+					shaft_tool.flip_corner()
+				if shaft_tool.state != 2:
+					shaft_tool.build()
+					powered += 1
+					break
+				shaft_tool._discard()
+		shaft_tool.end()
+	res["shafts_built_paid"] = powered >= 2
+	print("HARBOR powered %d machines; mill %s" % [powered, factory.mill_text(mill) if mill != null else "-"])
+	var t4 := _run_until({"iron_plate": 60, "wire": 60, "brick": 40, "plank": 40}, 1500.0)
+	print("HARBOR lantern goods after %d s: %s" % [int(t4), {"plates": inv.get("iron_plate", 0), "wire": inv.get("wire", 0), "bricks": inv.get("brick", 0), "planks": inv.get("plank", 0)}])
+	await _press(ship_btn)
+	res["lantern"] = goal_i == 4
 	var ok := true
 	for k in res:
 		ok = ok and res[k]
@@ -4934,6 +5256,133 @@ func _update_test() -> void:
 	for k in res:
 		ok = ok and res[k]
 	print("UPDATETEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+## Screenshot: a Tide Mill on the shore, shafts through a gearbox to two kilns.
+func _power_shot() -> void:
+	for i in range(3):
+		await get_tree().process_frame
+	var hub = _first("hub")
+	var spot = _shore_spot(hub["pos"])
+	if spot == null:
+		return
+	var mill := _build_placed("tidemill", spot[0], spot[1], gy(spot[0].x, spot[0].y), false)
+	var inland: Vector2 = (spot[0] as Vector2) + PL._rot2(Vector2(-3.0, 0), spot[1])
+	var gb := _build_placed("gearbox", inland, 0.0, gy(inland.x, inland.y), false)
+	var k1 := _build_placed("smelter", inland + PL._rot2(Vector2(-1.5, -3.0), spot[1]), spot[1], gy(inland.x, inland.y), false)
+	var k2 := _build_placed("smelter", inland + PL._rot2(Vector2(-1.5, 3.0), spot[1]), spot[1], gy(inland.x, inland.y), false)
+	_build_shaft(mill, gb, false)
+	_build_shaft(gb, k1, false)
+	_build_shaft(gb, k2, true)
+	for k in [k1, k2]:
+		factory.state(k)["in"]["ironsand"] = 6
+	tide_pin = IL.HIGH_WATER
+	var c: Vector2 = (spot[0] as Vector2) + PL._rot2(Vector2(1.6, 0), spot[1])
+	target = Vector3(c.x, pad_y, c.y)
+	cur_target = target
+	dist = 15.0
+
+
+## Run kilns with a steady supply of ironsand for `secs`; returns ingots made by each.
+func _kiln_bench(kilns: Array, secs: float) -> Array:
+	var made0 := kilns.map(func(k): return int(factory.state(k)["made"]))
+	var n := int(secs / 0.1)
+	for i in range(n):
+		for k in kilns:
+			var m: Dictionary = factory.state(k)
+			m["in"]["ironsand"] = 6
+			m["out"].clear()
+		factory.step(0.1)
+	var out := []
+	for i in range(kilns.size()):
+		out.append(int(factory.state(kilns[i])["made"]) - int(made0[i]))
+	return out
+
+
+## Tide Mill placement, shafts, power sharing, the tide, moving and removing.
+func _power_test() -> void:
+	for i in range(5):
+		await get_tree().process_frame
+	var res := {}
+	var hub = _first("hub")
+	# the mill goes on the shore with its wheel in the sea; not inland, not at sea
+	var spot = _shore_spot(hub["pos"])
+	res["shore_spot_found"] = spot != null
+	_start_placing("tidemill")
+	placer.raw = (hub["pos"] as Vector2) + Vector2(-6, 0)
+	placer.raw_rot = 0.0
+	placer._update()
+	res["inland_refused"] = placer.state == placer.BLOCKED and placer.block_why.contains("shore")
+	placer.raw = Vector2(4.0, 60.0)
+	placer._update()
+	res["sea_refused"] = placer.state == placer.BLOCKED
+	placer.cancel()
+	var mill = null
+	if spot != null:
+		_start_placing("tidemill")
+		placer.raw = spot[0]
+		placer.raw_rot = spot[1]
+		placer._update()
+		placer.confirm()
+		mill = placed[placed.size() - 1]
+	res["mill_built"] = mill != null and mill["key"] == "tidemill"
+	if mill == null:
+		print("mill: spot=", spot, " why=", placer.block_why, " state=", placer.state)
+		var ok0 := true
+		print("POWERTEST ", res, " FAIL")
+		get_tree().quit()
+		return
+	# three kilns on one mill, one kiln on its own
+	var base: Vector2 = (hub["pos"] as Vector2) + Vector2(-2, 6)
+	var ks := []
+	for i in range(3):
+		ks.append(_build_placed("smelter", base + Vector2(i * 2.5, 0), 0.0, gy(base.x, base.y), false))
+	var lone := _build_placed("smelter", base + Vector2(0, 3.0), 0.0, gy(base.x, base.y), false)
+	var gb := _build_placed("gearbox", base + Vector2(2.5, -2.0), 0.0, gy(base.x, base.y), false)
+	_start_shaft()
+	shaft_tool.draw_between(mill, gb)
+	var mill_shaft_ok: bool = shaft_tool.state != 2
+	shaft_tool.build()
+	for k in ks:
+		shaft_tool.draw_between(gb, k)
+		shaft_tool.build()
+	shaft_tool.end()
+	res["shafts_built"] = mill_shaft_ok and shafts.size() == 4
+	# high water: plenty of power, the shafted kilns go twice as fast as the lone one
+	tide_pin = IL.HIGH_WATER
+	await get_tree().process_frame
+	var hi := _kiln_bench(ks + [lone], 40.0)
+	print("POWER high tide made ", hi)
+	res["powered_twice_as_fast"] = hi[0] >= hi[3] * 1.8 and hi[1] >= hi[3] * 1.8 and hi[2] >= hi[3] * 1.8
+	# low water: three kilns want more than the mill makes, so they slow together (never below base)
+	tide_pin = IL.LOW_WATER
+	await get_tree().process_frame
+	var lo := _kiln_bench(ks + [lone], 40.0)
+	print("POWER low tide made ", lo)
+	res["low_tide_slower"] = lo[0] < hi[0] and lo[0] > lo[3]
+	res["shared_evenly"] = absi(lo[0] - lo[1]) <= 1 and absi(lo[1] - lo[2]) <= 1
+	res["never_below_base"] = lo[3] >= hi[3] - 1 and lo[0] >= lo[3]
+	res["shafts_turn"] = float(shafts[0].get("s", 0.0)) > 0.3
+	tide_pin = -1.0
+	# moving a powered kiln keeps its shaft; taking it down takes its shaft down too
+	var n_sh := shafts.size()
+	_move_placed(ks[2], (ks[2]["pos"] as Vector2) + Vector2(0, 1.5), 0.0, ks[2]["y"])
+	var kept := false
+	for sh in shafts:
+		if sh["b"] == ks[2]["id"] and (sh["pts"][sh["pts"].size() - 1] as Vector3).distance_to(socket_of(ks[2])) < 0.01:
+			kept = true
+	res["move_keeps_shaft"] = kept and shafts.size() == n_sh
+	_remove_placed(ks[2], false)
+	res["remove_takes_shaft"] = shafts.size() == n_sh - 1
+	# the bubble says what power a machine has
+	_select("building", ks[0], Vector3.ZERO)
+	res["bubble_power_line"] = bubble_sub.text.contains("speed")
+	_deselect()
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("POWERTEST ", res, " ", "PASS" if ok else "FAIL")
 	get_tree().quit()
 
 
@@ -4998,13 +5447,15 @@ func _save_test(phase: String) -> void:
 		belt_tool.draw_between(ports_of(mi)[0]["pos"], ports_of(ki)[0]["pos"])
 		belt_tool.build()
 		belt_tool.end()
+		var gbx := _build_placed("gearbox", (ki["pos"] as Vector2) + Vector2(0, 3.0), 0.0, ki["y"], false)
+		_build_shaft(gbx, ki, true, {"plank": 2})
 		var bush = _first("bush")
 		_move_placed(bush, (bush["pos"] as Vector2) + Vector2(0.5, 0.25), 0.7, bush["y"])
 		target = Vector3(12.5, pad_y, 20.5)
 		_ff(50.0)   # long enough for the kiln to fill up and the belt to back up
 		_save_game()
 		var bl: Dictionary = belts[belts.size() - 1]
-		var expect := {"flow": bl["flow"].size(), "kin": factory.contents(ki).values().reduce(func(a, b): return a + b, 0),
+		var expect := {"shafts": shafts.size(), "sh_a": shafts[0]["a"], "sh_b": shafts[0]["b"], "sh_f": shafts[0]["flip"], "flow": bl["flow"].size(), "kin": factory.contents(ki).values().reduce(func(a, b): return a + b, 0),
 			"placed": placed.size(), "belts": belts.size(), "la": bl["la"]["id"] if bl["la"] != null else -1,
 			"lb": bl["lb"]["id"] if bl["lb"] != null else -1, "wood": inv.get("wood", 0), "bush": bush["id"],
 			"bx": bush["pos"].x, "bz": bush["pos"].y, "br": bush["rot"], "ids": placed.map(func(e): return e["id"])}
@@ -5024,6 +5475,7 @@ func _save_test(phase: String) -> void:
 		var bl2: Dictionary = belts[belts.size() - 1]
 		res["belt_links_back"] = bl2["la"] != null and bl2["la"]["id"] == int(ex["la"]) and bl2["lb"] != null and bl2["lb"]["id"] == int(ex["lb"])
 		res["items_in_flight_saved"] = _loaded_items == int(ex["flow"]) and int(ex["flow"]) > 0
+		res["shafts_saved"] = shafts.size() == int(ex["shafts"]) and shafts[0]["a"] == int(ex["sh_a"]) and shafts[0]["b"] == int(ex["sh_b"]) and shafts[0]["flip"] == bool(ex["sh_f"]) and not shafts[0]["pts"].is_empty() and int(shafts[0]["paid"].get("plank", 0)) == 2
 		if not res["items_in_flight_saved"]:
 			print("flight: loaded=", _loaded_items, " saved=", ex["flow"])
 		var ki2 = _entry_by_id(int(ex["lb"]))
@@ -5040,6 +5492,11 @@ func _save_test(phase: String) -> void:
 		_save_game()
 		var again = JSON.parse_string(FileAccess.get_file_as_string(save_path))
 		res["overwrite_saves"] = typeof(again) == TYPE_DICTIONARY and int(again["inv"]["wood"]) > w0 and again["placed"].size() == int(ex["placed"]) - 1
+	elif phase == "5":
+		res["past_harbor_has_power"] = goal_i == 3 and factory.is_unlocked("tidemill") and factory.is_unlocked("shaft") and factory.is_unlocked("gearbox")
+		_start_placing("tidemill")
+		res["can_place_mill"] = placer.active and placer.key == "tidemill" and placer.state != placer.BLOCKED
+		placer.cancel()
 	elif phase == "4":
 		var sm = _first("smelter")
 		res["old_save_loads"] = placed.size() == 4 and sm != null and int(inv.get("wood", 0)) == 17

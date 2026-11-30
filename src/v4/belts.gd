@@ -777,8 +777,8 @@ func _validate() -> void:
 		box = box.expand(Vector2(p.x, p.z))
 	box = box.grow(0.4)
 	for o in game.obstacles:
-		if o["kind"] == "foundation":
-			continue
+		if o["kind"] == "foundation" or o["kind"] == "shaft":
+			continue   # shafts ride above conveyors
 		var reach: float = (o["half"] as Vector2).length()
 		if not box.grow(reach).has_point(o["pos"]):
 			continue
