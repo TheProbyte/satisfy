@@ -194,6 +194,7 @@ var multi := false
 var _drag_moved := 0.0
 var _raw_at_touch := Vector2.ZERO
 var chain_continue := false   # the next start continues from the last belt end
+var last_belt = null          # the belt this segment continues from (not an obstacle to itself)
 
 var preview: MeshInstance3D
 var preview_mesh: ImmediateMesh
@@ -247,6 +248,8 @@ func _ring(col: Color, r: float) -> MeshInstance3D:
 func begin() -> void:
 	active = true
 	step = "start"
+	chain_continue = false
+	last_belt = null
 	a_link = null
 	b_link = null
 	var hit: Vector3 = game._screen_to_ground(game.get_viewport().get_visible_rect().size * Vector2(0.5, 0.45))
@@ -328,6 +331,11 @@ func _update() -> void:
 		next_btn.get_meta("icon").queue_redraw()
 		return
 	# end
+	if a_link == null and not chain_continue:
+		# a free start heads toward wherever the end is
+		var to_end := b_raw - a
+		if to_end.length() > 0.05:
+			a_dir = to_end.normalized()
 	var ep = _snap_port(b_raw, "in")
 	if ep != null:
 		b = ep["pos"]
@@ -374,6 +382,8 @@ func _validate() -> void:
 	for o in game.obstacles:
 		if o["kind"] == "foundation":
 			continue
+		if last_belt != null and o.get("belt") == last_belt:
+			continue
 		var rec = o.get("rec")
 		if rec != null and ((a_link != null and rec["id"] == a_link["id"]) or (b_link != null and rec["id"] == b_link["id"])):
 			continue
@@ -418,7 +428,11 @@ func next_or_build() -> void:
 		game._toast(why)
 		return
 	var link_b = b_link
-	game._build_belt(a, a_dir, a_y, a_link, b, b_dir, b_y, b_link, pts)
+	var carry := ""
+	if last_belt != null:
+		carry = game.belt_item(last_belt)
+	var nb: Dictionary = game._build_belt(a, a_dir, a_y, a_link, b, b_dir, b_y, b_link, pts, carry)
+	last_belt = nb
 	if link_b != null:
 		end()
 		game._toast("Connected!")

@@ -96,6 +96,8 @@ func _ready() -> void:
 		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
 	_boot_check()
+	if safe_mode:
+		get_viewport().msaa_3d = Viewport.MSAA_DISABLED
 	_show_loading()
 	if _args.has("loadshot"):
 		_shot(0.25, _args["loadshot"])
@@ -235,8 +237,8 @@ func _boot_ok() -> void:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_WM_GO_BACK_REQUEST:
-		if loaded:
-			_boot_ok()
+		# leaving the app (even during loading) is a quit, not a crash
+		_boot_ok()
 
 
 ## One place that applies Full or Light graphics, live.
@@ -245,7 +247,7 @@ func _apply_graphics() -> void:
 	for c in world.get_children():
 		if c.has_meta("grass"):
 			var mm: MultiMesh = (c as MultiMeshInstance3D).multimesh
-			mm.visible_instance_count = int(mm.instance_count * (0.4 if safe_mode else 1.0))
+			mm.visible_instance_count = mini(mm.instance_count, 3500 if safe_mode else 8000) if mm.instance_count > 1000 else int(mm.instance_count * (0.4 if safe_mode else 1.0))
 	sun.shadow_blur = 0.6 if safe_mode else 1.6
 
 
@@ -588,7 +590,7 @@ func _place_content() -> void:
 	_keep(P4.bush(world, _at(15.5, 12.5), 2))
 	_set_progress(0.8, "Growing grass")
 	await _budget()
-	W4.grass(world, sample, N, {}, 8000)
+	W4.grass(world, sample, N, {}, 3500 if safe_mode else 8000)
 	_setup_occupancy()
 	await _budget(0.88)
 	_make_life(rng)
@@ -1730,8 +1732,8 @@ func _link_belt(ea: Dictionary, pa: int, eb: Dictionary, pb: int) -> void:
 	_build_belt(A["pos"], A["dir"], A["y"], {"id": ea["id"], "port": pa}, B["pos"], -(B["dir"] as Vector2), B["y"], {"id": eb["id"], "port": pb}, pts)
 
 
-func _build_belt(a: Vector2, da: Vector2, ya: float, la, b: Vector2, db: Vector2, yb: float, lb, pts: Array) -> Dictionary:
-	var bl := {"a": a, "da": da, "ya": ya, "la": la, "b": b, "db": db, "yb": yb, "lb": lb, "items": []}
+func _build_belt(a: Vector2, da: Vector2, ya: float, la, b: Vector2, db: Vector2, yb: float, lb, pts: Array, carry: String = "") -> Dictionary:
+	var bl := {"a": a, "da": da, "ya": ya, "la": la, "b": b, "db": db, "yb": yb, "lb": lb, "items": [], "carry": carry}
 	belts.append(bl)
 	_belt_geometry(bl, pts)
 	return bl
@@ -1750,11 +1752,7 @@ func _belt_geometry(bl: Dictionary, pts: Array) -> void:
 		o["belt"] = bl
 		obstacles.append(o)
 	# items riding it: whatever the machine at its start makes
-	var item := ""
-	if bl["la"] != null:
-		var src = _entry_by_id(bl["la"]["id"])
-		if src != null:
-			item = src["product"]
+	var item := belt_item(bl)
 	for it in bl["items"]:
 		it["node"].queue_free()
 	bl["items"] = []
@@ -1771,6 +1769,18 @@ func _belt_geometry(bl: Dictionary, pts: Array) -> void:
 			s += 0.55
 	if occ_img:
 		_refresh_occupancy()
+
+
+func belt_item(bl: Dictionary) -> String:
+	if bl["la"] != null:
+		var src = _entry_by_id(bl["la"]["id"])
+		if src != null:
+			return src["product"]
+	return bl.get("carry", "")
+
+
+func water_y() -> float:
+	return (water - W4.BASE_E) * W4.Y_SCALE
 
 
 ## Re-plug a belt to wherever its machines' ports are now.
@@ -2380,6 +2390,7 @@ func _belt_test() -> void:
 	# 2) move the smelter through the real tap path; belts follow its ports
 	await _tap_world(Vector3(9, pad_y + 0.3, 9))
 	res["tap_selects_smelter"] = placer.active and placer.editing == sm
+	res["own_belts_not_yellow"] = placer.state == placer.OK
 	placer.raw = Vector2(9, 7)
 	placer._update()
 	res["new_spot_ok"] = placer.state != placer.BLOCKED
@@ -2419,6 +2430,28 @@ func _belt_test() -> void:
 	await _touch_ev(1, c + Vector2(120, 0), false)
 	await _touch_ev(0, c + Vector2(-40, 0), false)
 	res["pinch_keeps_belt_end"] = belt_tool.a.distance_to(a0) < 0.001
+	# 4b) free starts work in every direction and leave toward the end
+	var dirs_ok := true
+	for d in [Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1), Vector2(1, 0)]:
+		belt_tool.end()
+		_start_belt()
+		belt_tool.a_raw = Vector2(14.0, 11.0)
+		belt_tool._update()
+		belt_tool.next_or_build()
+		belt_tool.b_raw = Vector2(14.0, 11.0) + d * 1.75
+		belt_tool._update()
+		var p0: Vector3 = belt_tool.pts[0]
+		var p1: Vector3 = belt_tool.pts[1]
+		var first := Vector2(p1.x - p0.x, p1.z - p0.z).normalized()
+		var good: bool = belt_tool.state != 2 and first.dot(d) > 0.9
+		if not good:
+			print("dir fail ", d, " state=", belt_tool.state, " why=", belt_tool.why, " first=", first)
+		dirs_ok = dirs_ok and good
+	res["free_start_any_direction"] = dirs_ok
+	belt_tool.end()
+	_start_belt()
+	belt_tool.a_raw = Vector2(13.75, 10.5)
+	belt_tool._update()
 	# 5) draw a free belt and build it
 	belt_tool.next_or_build()
 	belt_tool.b_raw = Vector2(15.75, 10.75)

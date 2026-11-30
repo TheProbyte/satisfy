@@ -301,6 +301,8 @@ func _update() -> void:
 					rot = o["rot"]
 	if on_foundation != null:
 		y = on_foundation["top"]
+	elif key == "harvester":
+		y = game.water_y() - 0.02
 	else:
 		y = game.gy(pos.x, pos.y)
 	state = _check(pos, size, rot, is_found)
@@ -436,6 +438,11 @@ func _check(p: Vector2, size: Vector2, r: float, is_found: bool) -> int:
 	for o in game.obstacles:
 		if editing != null and o.get("rec") == editing:
 			continue
+		if editing != null and o.has("belt"):
+			var bl: Dictionary = o["belt"]
+			var mine: bool = (bl["la"] != null and bl["la"]["id"] == editing["id"]) or (bl["lb"] != null and bl["lb"]["id"] == editing["id"])
+			if mine:
+				continue
 		if o["kind"] == "foundation" and not is_found:
 			continue
 		if not obb_overlap(p, half, r, o["pos"], o["half"], o["rot"]):
