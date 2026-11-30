@@ -8,7 +8,19 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.13 (portrait)
+## Current build: v0.14 (portrait)
+
+**UI, round one.**
+- **Top left:** the goal card shows only the next shipment (bigger icons, have/need, Ship it!). Under it
+  the **Stores** pill shows wood, stone and planks (and how many other kinds you have); tap it for a
+  grid of everything in the stores. Gathered things fly to it.
+- **Top right:** one small **settings** button (a red dot means an update is waiting). Settings holds
+  Start a new island, Updates, Corner fit and a **Vibration** switch.
+- **Day, night and weather run by themselves:** about ten minutes of daylight, a short moonlit night,
+  and the weather drifting between clear spells, showers, mist and the odd storm (always clearing up).
+- Messages and hints sit in soft pills so they read over the map.
+
+## v0.13
 
 **Power (unlocked by the Harbor shipment).**
 - **Tide Mill:** a stone mill on the shore with a water wheel at the end of a little jetty. It goes

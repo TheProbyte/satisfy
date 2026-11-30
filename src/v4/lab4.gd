@@ -91,8 +91,6 @@ var two_prev := []
 var ui: Control
 var font_m: Font
 var font_b: Font
-var time_btn: Button
-var sky_btn: Button
 var dock_buttons := {}
 var drawer: Control
 var drawer_row: HBoxContainer
@@ -111,7 +109,7 @@ func _ready() -> void:
 	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
 		if _args.has(f):
 			starter = true
-	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest")
+	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest")
 	if _args.has("newislandtest"):
 		no_save = false
 		save_path = "user://test_island2.json"
@@ -181,6 +179,8 @@ func _ready() -> void:
 	shaft_tool = preload("res://src/v4/shafts.gd").new()
 	add_child(shaft_tool)
 	shaft_tool.setup(self)
+	for tool in [placer, belt_tool, shaft_tool]:
+		_pill(tool.hint)
 	_build_bubble()
 	_set_progress(0.95, "Warming up")
 	# let every shader compile behind the loading screen
@@ -198,6 +198,9 @@ func _ready() -> void:
 		var tv: PackedStringArray = _args["target"].split(",")
 		target = Vector3(float(tv[0]), pad_y, float(tv[1]))
 		cur_target = target
+	auto_sky = not no_save and not starter and not _args.has("time") and not _args.has("weather")
+	if auto_sky:
+		tod = 0.3   # every visit starts on a fresh morning
 	if _args.has("time"):
 		time_i = int(_args["time"])
 		if TIMES[time_i][1] >= 0.0:
@@ -209,7 +212,6 @@ func _ready() -> void:
 	cur_yaw = yaw
 	cur_dist = dist
 	cur_pitch = _pitch_for(view)
-	_refresh_chips()
 	loaded = true
 	_hide_loading()
 	updater = preload("res://src/v4/updater.gd").new()
@@ -236,6 +238,16 @@ func _ready() -> void:
 		_open_drawer(_args["drawer"])
 	if _args.has("menu"):
 		_toggle_menu()
+	if _args.has("richstores"):
+		# screenshot aid: stores holding a bit of everything
+		var nn := 3
+		for it in ITEMS:
+			inv[it] = nn * 7 + 4
+			nn += 5
+		_refresh_goal()
+	if _args.has("stores"):
+		await get_tree().process_frame
+		_toggle_stores()
 	if _args.has("chopshot"):
 		# select the tree nearest the view centre, as if tapped
 		var best = null
@@ -276,6 +288,8 @@ func _ready() -> void:
 		_factory_test()
 	if _args.has("updatetest"):
 		_update_test()
+	if _args.has("skytest"):
+		_sky_test()
 	if _args.has("powertest"):
 		_power_test()
 	if _args.has("powershot"):
@@ -894,12 +908,15 @@ func _process(dt: float) -> void:
 	if not loaded:
 		return
 	t += dt
-	var tm: float = TIMES[time_i][1]
-	if tm < 0.0:
-		tod = fmod(tod + dt / 120.0, 1.0)
+	if auto_sky:
+		_advance_sky(dt)
 	else:
-		var diff := fposmod(tm - tod + 0.5, 1.0) - 0.5
-		tod = fposmod(tod + diff * (1.0 - exp(-dt * 1.8)), 1.0)
+		var tm: float = TIMES[time_i][1]
+		if tm < 0.0:
+			tod = fmod(tod + dt / 120.0, 1.0)
+		else:
+			var diff := fposmod(tm - tod + 0.5, 1.0) - 0.5
+			tod = fposmod(tod + diff * (1.0 - exp(-dt * 1.8)), 1.0)
 	var w: String = WEATHERS[weather_i]
 	rain = move_toward(rain, 1.0 if w == "Rain" or w == "Storm" else 0.0, dt * 0.7)
 	mist = move_toward(mist, 1.0 if w == "Mist" or w == "Storm" else 0.0, dt * 0.5)
@@ -951,9 +968,36 @@ func _process(dt: float) -> void:
 		toast_t -= dt
 		toast.modulate.a = clampf(toast_t / 0.4, 0.0, 1.0)
 	if Engine.get_process_frames() % 15 == 0:
-		time_btn.get_meta("icon").queue_redraw()
 		for b in dock_buttons.values():
 			b.get_meta("icon").queue_redraw()
+
+
+# --- the sky runs by itself -------------------------------------------------------
+## Days are long and nights short; the weather drifts between clear spells and
+## the odd shower, mist or (rarely) a storm. Tests and screenshots pin it.
+const DAY_SECONDS := 600.0      # sunrise to sunset
+const NIGHT_SECONDS := 150.0
+var auto_sky := true
+var _weather_t := 300.0
+
+
+func _advance_sky(dt: float) -> void:
+	var day := tod > 0.22 and tod < 0.8
+	var speed := (0.58 / DAY_SECONDS) if day else (0.42 / NIGHT_SECONDS)
+	tod = fmod(tod + dt * speed, 1.0)
+	_weather_t -= dt
+	if _weather_t <= 0.0:
+		var r := randf()
+		var next := 0
+		if WEATHERS[weather_i] == "Clear":
+			next = 1 if r < 0.45 else (2 if r < 0.85 else 3)
+		weather_i = next   # anything other than clear always clears up again
+		if WEATHERS[weather_i] == "Storm":
+			_weather_t = randf_range(50.0, 90.0)
+		elif WEATHERS[weather_i] == "Clear":
+			_weather_t = randf_range(240.0, 480.0)
+		else:
+			_weather_t = randf_range(90.0, 180.0)
 
 
 func _pitch_for(v: float) -> float:
@@ -981,7 +1025,7 @@ var _sky_key := Vector3(-1, -1, -1)
 
 
 func _update_sky() -> void:
-	var key := Vector3(snappedf(tod, 0.002), snappedf(rain, 0.02), snappedf(mist, 0.02))
+	var key := Vector3(snappedf(tod, 0.004), snappedf(rain, 0.02), snappedf(mist, 0.02))
 	var sky_dirty := key != _sky_key
 	_sky_key = key
 	var day := smoothstep(0.2, 0.3, tod) * (1.0 - smoothstep(0.74, 0.84, tod))
@@ -996,10 +1040,10 @@ func _update_sky() -> void:
 	var noon := clampf(1.0 - absf(tod - 0.5) / 0.27, 0.0, 1.0)
 	var golden := (1.0 - noon) * day
 	sun.light_color = Color("#ffb878").lerp(Color("#fff6e8"), noon).lerp(Color("#8ea4f0"), night)
-	sun.light_energy = lerpf(0.42, 1.25, day) * (1.0 - 0.45 * rain) * (1.0 - 0.25 * mist)
-	var top := Color("#5ea6e6").lerp(Color("#7a8ad0"), golden * 0.6).lerp(Color("#0d1734"), night)
-	var hor := Color("#cfe9f6").lerp(Color("#ffb880"), golden * 1.2).lerp(Color("#1e2e5c"), night)
-	var grey := Color("#9aa6b8").lerp(Color("#1c2438"), night)
+	sun.light_energy = lerpf(0.75, 1.25, day) * (1.0 - 0.45 * rain) * (1.0 - 0.25 * mist)
+	var top := Color("#5ea6e6").lerp(Color("#7a8ad0"), golden * 0.6).lerp(Color("#22336a"), night)
+	var hor := Color("#cfe9f6").lerp(Color("#ffb880"), golden * 1.2).lerp(Color("#3d5490"), night)
+	var grey := Color("#9aa6b8").lerp(Color("#2c3650"), night)
 	top = top.lerp(grey, rain * 0.75)
 	hor = hor.lerp(grey.lightened(0.15), maxf(rain * 0.7, mist * 0.6))
 	if sky_dirty:
@@ -1009,7 +1053,7 @@ func _update_sky() -> void:
 		sky_mat.ground_horizon_color = hor
 		sky_mat.ground_bottom_color = hor
 		sky_mat.sky_curve = 0.12
-	env.ambient_light_energy = lerpf(0.55, 0.75, day) * (1.0 - golden * 0.25)
+	env.ambient_light_energy = lerpf(0.85, 0.75, day) * (1.0 - golden * 0.25)
 	env.fog_light_color = hor
 	env.fog_density = 0.0025 + mist * 0.03 + rain * 0.008
 	env.fog_aerial_perspective = 0.15 + mist * 0.45
@@ -1210,6 +1254,25 @@ func _fonts() -> void:
 	font_b = b if b is Font else font_m
 
 
+## Make a label a soft, centred pill (for messages and hints). Labels never
+## take touches, so the map keeps working underneath.
+func _pill(l: Label) -> void:
+	var sb := _soft(Color(1, 1, 1, 0.88), 14, 3)
+	sb.content_margin_left = 12
+	sb.content_margin_right = 12
+	sb.content_margin_top = 4
+	sb.content_margin_bottom = 4
+	l.add_theme_stylebox_override("normal", sb)
+	l.anchor_left = 0.5
+	l.anchor_right = 0.5
+	l.offset_left = 0
+	l.offset_right = 0
+	l.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	l.remove_theme_constant_override("outline_size")
+
+
 func _soft(bg: Color, radius: int, shadow: int = 6) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	s.bg_color = bg
@@ -1259,7 +1322,9 @@ func top_panels_bottom() -> float:
 	for cb in _corner_boxes:
 		var pnl: Control = cb[3]
 		if ("tl" in cb[1] or "tr" in cb[1]) and pnl.is_inside_tree():
-			b = maxf(b, pnl.position.y + pnl.size.y)
+			b = maxf(b, pnl.get_global_rect().end.y)
+	if left_col != null:
+		b = maxf(b, left_col.get_global_rect().end.y)
 	return b
 
 
@@ -1273,8 +1338,8 @@ func _layout() -> void:
 		view_slider_box.offset_bottom = -(bar_top + 14)
 	for tool in [placer, belt_tool, shaft_tool]:
 		if tool != null and tool.hint != null:
-			tool.hint.offset_top = -(bar_top + 26)
-			tool.hint.offset_bottom = -(bar_top + 6)
+			tool.hint.offset_top = -(bar_top + 34)
+			tool.hint.offset_bottom = -(bar_top + 8)
 	var tb := top_panels_bottom()
 	if toast:
 		toast.offset_top = tb + 12.0
@@ -1432,6 +1497,9 @@ func _load_settings() -> void:
 	var cf := ConfigFile.new()
 	if cf.load(settings_path) == OK:
 		corner_manual = float(cf.get_value("ui", "corner", -1.0))
+		haptics = bool(cf.get_value("ui", "haptics", true))
+		if haptics_btn:
+			haptics_btn.set_pressed_no_signal(haptics)
 
 
 func _save_settings() -> void:
@@ -1439,6 +1507,7 @@ func _save_settings() -> void:
 		return
 	var cf := ConfigFile.new()
 	cf.set_value("ui", "corner", corner_manual)
+	cf.set_value("ui", "haptics", haptics)
 	cf.save(settings_path)
 
 
@@ -1498,12 +1567,16 @@ func _build_ui() -> void:
 	layer.add_child(ui)
 
 	# goal card (top-left): the current goal and what's in the stores
+	left_col = VBoxContainer.new()
+	left_col.position = Vector2(EDGE, EDGE)
+	left_col.add_theme_constant_override("separation", 6)
+	left_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui.add_child(left_col)
 	var goal := PanelContainer.new()
-	goal.position = Vector2(EDGE, EDGE)
-	goal.custom_minimum_size = Vector2(150, 0)
+	goal.custom_minimum_size = Vector2(196, 0)
 	goal.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	goal.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.74), ["tl"], 16.0, goal, func(m: float): goal.position = Vector2(m, m)))
-	ui.add_child(goal)
+	goal.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.78), ["tl"], 16.0, goal, func(m: float): left_col.position = Vector2(m, m)))
+	left_col.add_child(goal)
 	goal_card = goal
 	var groot := VBoxContainer.new()
 	groot.add_theme_constant_override("separation", 6)
@@ -1528,44 +1601,25 @@ func _build_ui() -> void:
 	ship_btn.visible = false
 	ship_btn.pressed.connect(_ship)
 	groot.add_child(ship_btn)
+	_build_stores()
 	_refresh_goal()
 
-	# time, weather and menu: one pill in the top-right corner
+	# settings: one small button in the top-right corner
 	var pill := PanelContainer.new()
 	pill.anchor_left = 1.0
 	pill.anchor_right = 1.0
-	pill.offset_left = -170
+	pill.offset_left = -60
 	pill.offset_right = -EDGE
 	pill.offset_top = EDGE
 	pill.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	pill.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.74), ["tr"], 22.0, pill, func(m: float):
+	var psb := _corner_box(Color(1, 1, 1, 0.78), ["tr"], 16.0, pill, func(m: float):
 		pill.offset_right = -m
-		pill.offset_left = -m - 60.0   # it grows leftwards to fit its icons
-		pill.offset_top = m))
+		pill.offset_left = -m - 30.0
+		pill.offset_top = m)
+	pill.add_theme_stylebox_override("panel", psb)
 	ui.add_child(pill)
-	var tr := HBoxContainer.new()
-	tr.add_theme_constant_override("separation", 4)
-	tr.alignment = BoxContainer.ALIGNMENT_CENTER
-	pill.add_child(tr)
-	time_btn = _icon_button(36, _icon_time, func():
-		time_i = (time_i + 1) % TIMES.size()
-		_refresh_chips())
-	sky_btn = _icon_button(36, _icon_sky, func():
-		weather_i = (weather_i + 1) % WEATHERS.size()
-		_refresh_chips())
-	menu_btn = _icon_button(36, _icon_menu, _toggle_menu)
-	for b in [time_btn, sky_btn, menu_btn]:
-		var col := VBoxContainer.new()
-		col.add_theme_constant_override("separation", 0)
-		col.custom_minimum_size = Vector2(46, 0)
-		col.add_child(b)
-		b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-		var cap := _label("", 9, Color("#4f6b70"), true)
-		cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		col.add_child(cap)
-		b.set_meta("cap", cap)
-		tr.add_child(col)
-	menu_btn.get_meta("cap").text = "Menu"
+	menu_btn = _icon_button(40, _icon_settings, _toggle_menu)
+	pill.add_child(menu_btn)
 	# the little menu under the chips
 	menu_panel = PanelContainer.new()
 	var mps := _soft(Color(1, 1, 1, 0.92), 18)
@@ -1573,15 +1627,19 @@ func _build_ui() -> void:
 	menu_panel.add_theme_stylebox_override("panel", mps)
 	menu_panel.anchor_left = 1.0
 	menu_panel.anchor_right = 1.0
-	menu_panel.offset_left = -220
+	menu_panel.offset_left = -246
 	menu_panel.offset_right = -EDGE
 	menu_panel.offset_top = EDGE + 70
 	menu_panel.visible = false
 	ui.add_child(menu_panel)
+	menu_scroll = ScrollContainer.new()
+	menu_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	menu_panel.add_child(menu_scroll)
 	var mv := VBoxContainer.new()
 	mv.add_theme_constant_override("separation", 6)
-	menu_panel.add_child(mv)
-	mv.add_child(_label("Tidewater " + str(ProjectSettings.get_setting("application/config/version", "")), 11, Color("#5a7478")))
+	menu_scroll.add_child(mv)
+	mv.add_child(_label("Settings", 14, Color("#2f6f6a"), true))
+	mv.add_child(_label("Tidewater " + str(ProjectSettings.get_setting("application/config/version", "")), 10, Color("#5a7478")))
 	new_btn = Button.new()
 	new_btn.text = "Start a new island"
 	new_btn.focus_mode = Control.FOCUS_NONE
@@ -1664,6 +1722,23 @@ func _build_ui() -> void:
 		_save_settings()
 		_detect_corner())
 	crow.add_child(auto_btn)
+	var vsep := HSeparator.new()
+	vsep.add_theme_constant_override("separation", 6)
+	mv.add_child(vsep)
+	haptics_btn = CheckButton.new()
+	haptics_btn.text = "Vibration"
+	haptics_btn.focus_mode = Control.FOCUS_NONE
+	haptics_btn.add_theme_font_override("font", font_b)
+	haptics_btn.add_theme_font_size_override("font_size", 12)
+	for k in ["font_color", "font_pressed_color", "font_hover_color", "font_hover_pressed_color"]:
+		haptics_btn.add_theme_color_override(k, Color("#2f6f6a"))
+	haptics_btn.button_pressed = haptics
+	haptics_btn.toggled.connect(func(on: bool):
+		haptics = on
+		_save_settings()
+		if on:
+			_buzz(30))
+	mv.add_child(haptics_btn)
 
 	# perspective slider (lower right, above the dock)
 	var sc := VBoxContainer.new()
@@ -1713,14 +1788,9 @@ func _build_ui() -> void:
 
 	# toast
 	toast = _label("", 12, Color("#2f6f6a"), true)
-	toast.anchor_left = 0.5
-	toast.anchor_right = 0.5
-	toast.offset_left = -150
-	toast.offset_right = 150
 	toast.offset_top = EDGE + 104
-	toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	toast.add_theme_color_override("font_outline_color", Color(1, 1, 1, 0.9))
-	toast.add_theme_constant_override("outline_size", 6)
+	_pill(toast)
+	toast.modulate.a = 0.0
 	ui.add_child(toast)
 
 	# drawer (floating card row)
@@ -2060,68 +2130,171 @@ func _refresh_goal() -> void:
 		goal_box.remove_child(c)
 		c.queue_free()
 	if goal_i >= GOALS.size():
-		goal_box.add_child(_label("All shipped for now!", 13, Color("#2f6f6a"), true))
+		goal_box.add_child(_label("All shipped for now!", 14, Color("#2f6f6a"), true))
 		goal_box.add_child(_label("More arrives with the next update", 10, Color("#5a7478")))
 		ship_btn.visible = false
 	else:
 		var g: Dictionary = GOALS[goal_i]
-		goal_box.add_child(_label("Ship: " + g["name"], 13, Color("#2f6f6a"), true))
+		goal_box.add_child(_label("NEXT SHIPMENT", 9, Color("#6f8a8c"), true))
+		goal_box.add_child(_label(g["name"], 15, Color("#2f6f6a"), true))
 		for it in g["ship"]:
 			var need := int(g["ship"][it])
 			var have := mini(int(inv.get(it, 0)), need)
 			var hb := HBoxContainer.new()
-			hb.add_theme_constant_override("separation", 5)
+			hb.add_theme_constant_override("separation", 6)
 			hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			hb.add_child(_item_icon(it, 12))
-			hb.add_child(_label("%s  %d/%d" % [ITEMS[it][0], have, need], 11))
+			hb.add_child(_item_icon(it, 18))
+			var nm := _label(ITEMS[it][0], 12, Color("#3d4a52"))
+			nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			hb.add_child(nm)
+			var cnt := _label("%d/%d" % [have, need], 12, Color("#2f6f6a") if have >= need else Color("#3d4a52"), true)
+			hb.add_child(cnt)
 			goal_box.add_child(hb)
 			var bar := Control.new()
-			bar.custom_minimum_size = Vector2(150, 4)
+			bar.custom_minimum_size = Vector2(0, 5)
 			bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			var frac := float(have) / float(need)
 			bar.draw.connect(func():
-				bar.draw_rect(Rect2(Vector2.ZERO, bar.size), Color(0.2, 0.3, 0.35, 0.12))
+				var rr := Rect2(Vector2.ZERO, bar.size)
+				bar.draw_rect(rr, Color(0.2, 0.3, 0.35, 0.12))
 				bar.draw_rect(Rect2(Vector2.ZERO, Vector2(bar.size.x * frac, bar.size.y)), Color("#5fb8ad")))
 			goal_box.add_child(bar)
 		var met := _goal_met(g)
 		if not met:
-			var h := _label(g["hint"], 9, Color("#5a7478"))
+			var h := _label(g["hint"], 10, Color("#5a7478"))
 			h.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			h.custom_minimum_size = Vector2(150, 0)
+			h.custom_minimum_size = Vector2(176, 0)
 			goal_box.add_child(h)
 		ship_btn.visible = met
-	# the stores: everything in the lighthouse
-	var any := false
-	for it in ITEMS:
-		if int(inv.get(it, 0)) > 0:
-			any = true
-	if any:
-		var sep := Control.new()
-		sep.custom_minimum_size = Vector2(150, 2)
-		sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		goal_box.add_child(sep)
-		var row := HFlowContainer.new()
-		row.add_theme_constant_override("h_separation", 3)
-		row.add_theme_constant_override("v_separation", 2)
-		row.custom_minimum_size = Vector2(150, 0)
-		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		store_icons.clear()
-		for it in ITEMS:
-			var n := int(inv.get(it, 0))
-			if n <= 0:
-				continue
-			var cell := HBoxContainer.new()
-			cell.add_theme_constant_override("separation", 2)
-			cell.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			var sic := _item_icon(it, 13)
-			store_icons[it] = sic
-			cell.add_child(sic)
-			var l := _label(str(n), 10, Color("#3d4a52"), true)
-			l.custom_minimum_size = Vector2(16, 0)
-			cell.add_child(l)
-			row.add_child(cell)
-		goal_box.add_child(row)
 	goal_card.reset_size()
+	_refresh_stores()
+
+
+# --- the stores: a button with the everyday materials, a grid with everything ---
+const STORE_QUICK := ["wood", "stone", "plank"]
+var left_col: VBoxContainer
+var stores_btn: Button
+var stores_row: HBoxContainer
+var stores_sheet: PanelContainer
+var stores_grid: GridContainer
+var _store_tiles := {}      # item -> [tile, count label]
+
+
+func _build_stores() -> void:
+	stores_btn = Button.new()
+	stores_btn.focus_mode = Control.FOCUS_NONE
+	stores_btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	stores_btn.custom_minimum_size = Vector2(0, 36)
+	for st in ["normal", "hover"]:
+		var sb := _soft(Color(1, 1, 1, 0.78), 18, 4)
+		sb.content_margin_left = 10
+		sb.content_margin_right = 10
+		stores_btn.add_theme_stylebox_override(st, sb)
+	var sbp := _soft(Color("#e6f4f0"), 18, 2)
+	sbp.content_margin_left = 10
+	sbp.content_margin_right = 10
+	stores_btn.add_theme_stylebox_override("pressed", sbp)
+	stores_btn.pressed.connect(_toggle_stores)
+	left_col.add_child(stores_btn)
+	stores_row = HBoxContainer.new()
+	stores_row.add_theme_constant_override("separation", 8)
+	stores_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stores_row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	stores_row.offset_left = 10
+	stores_row.offset_right = -10
+	stores_row.alignment = BoxContainer.ALIGNMENT_BEGIN
+	stores_btn.add_child(stores_row)
+	# the full stores: a grid under the top panels
+	stores_sheet = PanelContainer.new()
+	var ss := _soft(Color(1, 1, 1, 0.94), 20, 8)
+	ss.set_content_margin_all(12)
+	stores_sheet.add_theme_stylebox_override("panel", ss)
+	stores_sheet.anchor_right = 1.0
+	stores_sheet.offset_left = EDGE
+	stores_sheet.offset_right = -EDGE
+	stores_sheet.visible = false
+	ui.add_child(stores_sheet)
+	var sv := VBoxContainer.new()
+	sv.add_theme_constant_override("separation", 8)
+	stores_sheet.add_child(sv)
+	sv.add_child(_label("Stores", 14, Color("#2f6f6a"), true))
+	stores_grid = GridContainer.new()
+	stores_grid.columns = 4
+	stores_grid.add_theme_constant_override("h_separation", 6)
+	stores_grid.add_theme_constant_override("v_separation", 6)
+	sv.add_child(stores_grid)
+
+
+func _toggle_stores() -> void:
+	_deselect()
+	if menu_panel:
+		menu_panel.visible = false
+	stores_sheet.visible = not stores_sheet.visible
+	if stores_sheet.visible:
+		stores_sheet.offset_top = left_col.position.y + left_col.size.y + 8.0
+		_refresh_stores()
+
+
+## Update the Stores button (and the grid if it's open) in place.
+func _refresh_stores() -> void:
+	if stores_btn == null:
+		return
+	# the button: the everyday building materials, then how many more kinds there are
+	for c in stores_row.get_children():
+		stores_row.remove_child(c)
+		c.queue_free()
+	store_icons.clear()
+	var summary := []
+	var extra := 0
+	for it in ITEMS:
+		var n := int(inv.get(it, 0))
+		if it in STORE_QUICK:
+			var cell := HBoxContainer.new()
+			cell.add_theme_constant_override("separation", 4)
+			cell.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var ic := _item_icon(it, 16)
+			store_icons[it] = ic
+			cell.add_child(ic)
+			cell.add_child(_label(str(n), 12, Color("#3d4a52"), true))
+			stores_row.add_child(cell)
+			summary.append("%s %d" % [it, n])
+		elif n > 0:
+			extra += 1
+	var more := _label(("+%d" % extra) if extra > 0 else "", 11, Color("#5a7478"), true)
+	stores_row.add_child(more)
+	stores_btn.custom_minimum_size.x = 24.0 + 54.0 * STORE_QUICK.size() + (28.0 if extra > 0 else 0.0)
+	stores_btn.set_meta("summary", " ".join(summary))
+	if not stores_sheet.visible:
+		return
+	# the grid: a tile per item you have (kept, and just updated, while it's open)
+	for it in ITEMS:
+		var n2 := int(inv.get(it, 0))
+		if n2 <= 0 and not _store_tiles.has(it):
+			continue
+		if not _store_tiles.has(it):
+			var tile := PanelContainer.new()
+			var ts := _soft(Color("#f6f2e8"), 12, 0)
+			ts.set_content_margin_all(6)
+			tile.add_theme_stylebox_override("panel", ts)
+			tile.custom_minimum_size = Vector2(76, 70)
+			tile.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			var tv := VBoxContainer.new()
+			tv.add_theme_constant_override("separation", 1)
+			tv.alignment = BoxContainer.ALIGNMENT_CENTER
+			tile.add_child(tv)
+			var ic2 := _item_icon(it, 26)
+			ic2.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			tv.add_child(ic2)
+			var cl := _label("", 13, Color("#2f3d44"), true)
+			cl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			tv.add_child(cl)
+			var nl := _label(ITEMS[it][0], 9, Color("#5a7478"))
+			nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			nl.clip_text = true
+			tv.add_child(nl)
+			stores_grid.add_child(tile)
+			_store_tiles[it] = [tile, cl, ic2]
+		(_store_tiles[it][1] as Label).text = str(n2)
 
 
 ## Little drawn icons for stored items.
@@ -2183,6 +2356,9 @@ func _draw_item(c: Control, item: String, s: float) -> void:
 
 var menu_btn: Button
 var menu_panel: Control
+var menu_scroll: ScrollContainer
+var haptics := true
+var haptics_btn: CheckButton
 var updater
 var update_info: Label
 var check_btn: Button
@@ -2219,23 +2395,29 @@ var _confirm_new := 0.0
 
 func _toggle_menu() -> void:
 	_deselect()
+	if stores_sheet:
+		stores_sheet.visible = false
 	menu_panel.visible = not menu_panel.visible
+	if menu_panel.visible:
+		# fit between the top panels and the bottom bar (scrolls on short screens)
+		var vs := get_viewport().get_visible_rect().size
+		var room := vs.y - (top_panels_bottom() + 8.0) - bar_top - 16.0
+		var want: float = (menu_scroll.get_child(0) as Control).get_combined_minimum_size().y
+		menu_scroll.custom_minimum_size = Vector2(220, minf(want, room))
 	_confirm_new = 0.0
 	new_btn.text = "Start a new island"
 
 
-func _icon_menu(ci: Control, c: Vector2, r: float) -> void:
-	for i in range(3):
-		ci.draw_circle(c + Vector2((i - 1) * r * 0.62, 0), r * 0.2, INK)
+## A soft gear (settings), with a red dot when an update is waiting.
+func _icon_settings(ci: Control, c: Vector2, r: float) -> void:
+	for i in range(8):
+		var a := i * TAU / 8.0
+		var d := Vector2(cos(a), sin(a))
+		ci.draw_line(c + d * r * 0.5, c + d * r * 0.92, INK, r * 0.32, true)
+	ci.draw_circle(c, r * 0.64, INK)
+	ci.draw_circle(c, r * 0.28, Color(1, 1, 1, 0.95))
 	if _update_dot:
-		ci.draw_circle(c + Vector2(r * 0.85, -r * 0.75), r * 0.32, Color("#e0604a"))
-
-
-func _refresh_chips() -> void:
-	time_btn.get_meta("cap").text = TIMES[time_i][0]
-	sky_btn.get_meta("cap").text = WEATHERS[weather_i]
-	time_btn.get_meta("icon").queue_redraw()
-	sky_btn.get_meta("icon").queue_redraw()
+		ci.draw_circle(c + Vector2(r * 0.95, -r * 0.85), r * 0.34, Color("#e0604a"))
 
 
 const CATALOG := {
@@ -2926,8 +3108,7 @@ func _load_game_inner() -> bool:
 		yaw = float(cm[2])
 		dist = float(cm[3])
 		view = clampf(float(cm[4]), 0.0, 1.0)
-	time_i = clampi(int(d.get("time", 0)), 0, TIMES.size() - 1)
-	weather_i = clampi(int(d.get("sky", 0)), 0, WEATHERS.size() - 1)
+	# (time of day and weather run by themselves now, so old saved choices are ignored)
 	_loaded_items = factory.items_on_belts()
 	return true
 
@@ -3564,7 +3745,7 @@ func _chop(e: Dictionary) -> void:
 
 
 func _buzz(ms: int = 22) -> void:
-	if OS.get_name() == "Android" and Time.get_ticks_msec() - _last_buzz > 60:
+	if haptics and OS.get_name() == "Android" and Time.get_ticks_msec() - _last_buzz > 60:
 		_last_buzz = Time.get_ticks_msec()
 		Input.vibrate_handheld(ms)
 
@@ -3654,8 +3835,7 @@ func _fly_items(gain: Dictionary, from: Vector2) -> void:
 	await get_tree().process_frame   # let the stores row lay itself out first
 	var k := 0
 	for it in gain:
-		var tc = store_icons.get(it)
-		var to: Vector2 = (tc as Control).global_position + (tc as Control).size * 0.5 if tc != null and is_instance_valid(tc) else goal_card.global_position + Vector2(60, 40)
+		var to := _store_target(it)
 		for j in range(mini(int(gain[it]), 4)):
 			var ic := _item_icon(it, 20)
 			ic.size = Vector2(20, 20)
@@ -3672,10 +3852,22 @@ func _fly_items(gain: Dictionary, from: Vector2) -> void:
 			k += 1
 
 
+## Where a gathered item flies to: its tile when the stores are open, else its
+## icon on the Stores button, else the button itself.
+func _store_target(it: String) -> Vector2:
+	if stores_sheet != null and stores_sheet.visible and _store_tiles.has(it):
+		var ic: Control = _store_tiles[it][2]
+		return ic.global_position + ic.size * 0.5
+	var tc = store_icons.get(it)
+	if tc != null and is_instance_valid(tc):
+		return (tc as Control).global_position + (tc as Control).size * 0.5
+	return stores_btn.global_position + stores_btn.size * 0.5
+
+
 func _pulse_store(it: String) -> void:
 	var tc = store_icons.get(it)
 	if tc == null or not is_instance_valid(tc):
-		return
+		tc = stores_btn
 	var c: Control = tc
 	c.pivot_offset = c.size * 0.5
 	var tw := create_tween()
@@ -4008,6 +4200,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 				_close_drawer()
 			elif tap and menu_panel != null and menu_panel.visible:
 				menu_panel.visible = false
+			elif tap and stores_sheet != null and stores_sheet.visible:
+				stores_sheet.visible = false
 			elif tap:
 				_tap_select(ev.position)
 	elif ev is InputEventScreenDrag:
@@ -4784,7 +4978,7 @@ func _nature_test() -> void:
 		if picked != t1:
 			print("canopy pick: got ", picked["key"] if picked else "nothing", " t2=", picked == t2)
 	# the stores row shows what was gathered
-	res["stores_shown"] = int(inv.get("wood", 0)) > 0 and goal_box.get_child_count() >= 4
+	res["stores_shown"] = int(inv.get("wood", 0)) > 0 and str(stores_btn.get_meta("summary", "")).contains("wood %d" % int(inv.get("wood", 0)))
 	for i in range(30):
 		await get_tree().process_frame
 	var ok := true
@@ -5232,6 +5426,41 @@ func _harbor_test() -> void:
 	for k in res:
 		ok = ok and res[k]
 	print("HARBORTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+## The sky runs by itself: long days, short nights, weather that always clears up.
+func _sky_test() -> void:
+	for i in range(5):
+		await get_tree().process_frame
+	var res := {}
+	tod = 0.3
+	weather_i = 0
+	var day_s := 0.0
+	var night_s := 0.0
+	var seen := {}
+	var cleared_after_rain := false
+	var was_wet := false
+	for i in range(int(3.0 * (DAY_SECONDS + NIGHT_SECONDS))):   # three whole days, a second at a time
+		_advance_sky(1.0)
+		if tod > 0.22 and tod < 0.8:
+			day_s += 1.0
+		else:
+			night_s += 1.0
+		seen[WEATHERS[weather_i]] = true
+		if WEATHERS[weather_i] != "Clear":
+			was_wet = true
+		elif was_wet:
+			cleared_after_rain = true
+	res["long_days_short_nights"] = day_s > night_s * 3.0
+	res["full_day_about_right"] = absf((day_s + night_s) / 3.0 - (DAY_SECONDS + NIGHT_SECONDS)) < 20.0
+	res["weather_changes"] = seen.size() >= 2 and seen.has("Clear")
+	res["always_clears_up"] = cleared_after_rain
+	res["tests_pinned"] = not auto_sky
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("SKYTEST ", res, " ", "PASS" if ok else "FAIL")
 	get_tree().quit()
 
 
