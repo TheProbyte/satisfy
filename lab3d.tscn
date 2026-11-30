@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://src/v3/lab3d.gd" id="1"]
+
+[node name="StyleLab3D" type="Node"]
+script = ExtResource("1")

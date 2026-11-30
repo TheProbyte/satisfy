@@ -8,20 +8,26 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.2 Style Lab (portrait)
+## Current build: v0.3 Style Lab (portrait, true 3D)
 
-The current APK opens a **Style Lab**: a live diorama used to lock in the art direction before more features are built.
-Tap the three buttons at the top to flip between:
+The APK opens a **Style Lab** diorama that sets the art direction. The scene is now real 3D,
+rendered at low resolution with pixel-art toon shading (banded light, hard pixel shadows,
+coloured outlines), so it looks hand-pixelled from any angle.
 
-- **VIEW:** Top-down 3/4, Isometric, or Low angle (the same scene, re-painted for each camera)
-- **TIME:** Day, Sunset, Night, Dawn, or a full Cycle
-- **SKY:** Clear, Rain, Fog, or Storm
+- **View slider (right edge):** drag smoothly from **top-down 3/4** (best for building) through
+  **isometric** to a **low angle**.
+- **TIME:** Day, Sunset, Night, Dawn, or Cycle. The sun really moves, so shadows swing and stretch;
+  at night gas lamps, portholes and the lighthouse beam light the island.
+- **SKY:** Clear, Rain, Fog, or Storm. Rain darkens and wets the ground, forms puddles with
+  ripples, and splashes on grass, sand, belts and roofs.
+- **Build dock (bottom):** round brass category buttons. Tap one, or swipe up on it, and a drawer
+  slides up with live 3D models of what you can build. Tap outside to close it.
+- Drag to look around and pinch to change the pixel zoom.
 
-Drag to look around and pinch to change the pixel zoom. The build drawer at the bottom is a mockup for now.
-
-**Locked style choices:** fine-detail pixel art, bright tropical palette, retro brass-and-teal machines, coloured outlines,
-cozy and hopeful tone (Stardew / Eastward / Ghibli seaside), a drone buddy, a day/night cycle with glowing lights,
-weather, gentle tides, animated wildlife, a portrait brass-and-pixel UI with a bottom build drawer.
+**Locked style choices:** fine-detail pixel art, bright tropical palette, steampunk brass/copper/teal
+machines (gears, pipes, gauges, valves, pump-jacks, flywheels, steam), coloured outlines, cozy and
+hopeful tone (Stardew / Eastward / Ghibli seaside), a drone buddy, a day/night cycle, weather,
+gentle tides, wildlife, and a portrait brass-and-pixel UI.
 
 The v0.1 landscape factory prototype is still in the repo (`main.tscn`) and runs in CI as the simulation self-test.
 
@@ -83,8 +89,9 @@ src/building.gd               machine logic + animation
 src/terrain_layer.gd          terrain + animated water shader
 src/belt_layer.gd             belts and items
 src/overlay.gd                ghosts, selection, seagulls
-lab.tscn, src/lab/            v0.2 Style Lab: projection-agnostic painter (paint.gd),
-                              heightmap terrain/water shader (ground.gd), UI skin (skin.gd)
+lab3d.tscn, src/v3/           v0.3 3D Style Lab: pixel toon shaders (shaders.gd), terraced island +
+                              sea (terrain3d.gd), steampunk props (props3d.gd), UI bits (ui3.gd)
+lab.tscn, src/lab/            v0.2 2D Style Lab (kept for reference; UI skin skin.gd still used)
 assets/fonts/                 Pixelify Sans (SIL Open Font License, see OFL.txt)
 .github/workflows/android.yml CI: self-test + APK export + release
 android/debug.keystore        TEST-ONLY signing key (password "android"; not for Play Store)
