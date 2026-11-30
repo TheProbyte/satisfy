@@ -1045,22 +1045,15 @@ func _build_ui() -> void:
 	overlay.draw.connect(_draw_handles)
 	overlay.visible = false
 	game.ui.add_child(overlay)
-	bar = HBoxContainer.new()
-	bar.anchor_top = 1.0
-	bar.anchor_bottom = 1.0
-	bar.anchor_right = 1.0
-	bar.offset_top = -66
-	bar.offset_bottom = -12
-	bar.alignment = BoxContainer.ALIGNMENT_CENTER
-	bar.add_theme_constant_override("separation", 8)
-	bar.visible = false
-	game.ui.add_child(bar)
+	var bp: Array = game._bar_panel()
+	bar = bp[0]
+	var row: HBoxContainer = bp[1]
 	close_btn = game._round_button(44, _ic_close, func():
 		if phase == "idle":
 			end()
 		else:
 			_discard())
-	bar.add_child(close_btn)
+	row.add_child(close_btn)
 	snap_btn = Button.new()
 	snap_btn.text = "Square"
 	snap_btn.focus_mode = Control.FOCUS_NONE
@@ -1076,17 +1069,17 @@ func _build_ui() -> void:
 		snap_btn.text = "Square" if square else "Curved"
 		if phase != "idle":
 			_recompute())
-	bar.add_child(snap_btn)
+	row.add_child(snap_btn)
 	flip_btn = game._round_button(44, _ic_flip, flip_corner)
-	bar.add_child(flip_btn)
+	row.add_child(flip_btn)
 	build_btn = game._round_button(52, _ic_build, build)
-	bar.add_child(build_btn)
+	row.add_child(build_btn)
 	hint = game._label("", 11, Color("#2f6f6a"), true)
 	hint.anchor_right = 1.0
 	hint.anchor_top = 1.0
 	hint.anchor_bottom = 1.0
-	hint.offset_top = -92
-	hint.offset_bottom = -72
+	hint.offset_top = -(game.BAR_TOP + 26)
+	hint.offset_bottom = -(game.BAR_TOP + 6)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_color_override("font_outline_color", Color(1, 1, 1, 0.9))
 	hint.add_theme_constant_override("outline_size", 6)

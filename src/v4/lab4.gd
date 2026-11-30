@@ -14,6 +14,11 @@ const IL = preload("res://src/v4/island.gd")
 
 const N := IL.N
 const PAD := IL.PAD
+# UI layout (in UI units; the screen is 360 wide)
+const EDGE := 10.0                 # gap between the floating panels and the screen edges
+const BAR_H := 74.0                # bottom bar (dock / placing / conveyor tools)
+const BAR_TOP := EDGE + BAR_H      # from the screen bottom to the top of the bar
+const DRAWER_TOP := BAR_TOP + 8.0 + 120.0
 const TIMES := [["Morning", 0.31], ["Noon", 0.47], ["Sunset", 0.775], ["Night", 0.0], ["Cycle", -1.0]]
 const WEATHERS := ["Clear", "Rain", "Mist", "Storm"]
 
@@ -144,7 +149,7 @@ func _ready() -> void:
 	belt_tool = BeltSys.new()
 	add_child(belt_tool)
 	belt_tool.setup(self)
-	_build_belt_bar()
+	_build_bubble()
 	_set_progress(0.95, "Warming up")
 	# let every shader compile behind the loading screen
 	for i in range(6):
@@ -175,6 +180,17 @@ func _ready() -> void:
 	_refresh_chips()
 	loaded = true
 	_hide_loading()
+	_load_settings()
+	_detect_corner()
+	if _args.has("corner"):
+		var ml := CanvasLayer.new()
+		ml.layer = 20
+		add_child(ml)
+		corner_mask = Control.new()
+		corner_mask.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		corner_mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		corner_mask.draw.connect(_draw_corner_mask)
+		ml.add_child(corner_mask)
 	_toast(save_note if save_note != "" else "Two fingers: twist to turn, pinch to zoom")
 	get_tree().create_timer(1.0).timeout.connect(_render_icons)
 	get_tree().create_timer(20.0).timeout.connect(_boot_ok)
@@ -191,8 +207,7 @@ func _ready() -> void:
 		if best != null:
 			target = Vector3(best["pos"].x, pad_y, best["pos"].y)
 			cur_target = target
-			_placing_changed(true)
-			placer.begin(best["key"], best)
+			_select("nature", best, Vector3(best["pos"].x, best["y"] + NATURE_SHAPE[best["key"]][0] * 0.85, best["pos"].y))
 	if _args.has("ghost"):
 		_start_placing(_args["ghost"])
 		if _args.has("ghostat"):
@@ -833,6 +848,11 @@ func _process(dt: float) -> void:
 	water_node.position = Vector3(snappedf(cur_target.x, 4.0), (water - W4.BASE_E) * W4.Y_SCALE, snappedf(cur_target.z, 4.0))
 	for gm in grass_mats:
 		(gm as ShaderMaterial).set_shader_parameter("centre", Vector2(cur_target.x, cur_target.z))
+	if _goal_dirty:
+		_goal_dirty = false
+		_refresh_goal()
+	_update_bubble()
+	_update_debris(dt)
 	if _save_t > 0.0:
 		_save_t -= dt
 		if _save_t <= 0.0:
@@ -1122,6 +1142,177 @@ func _soft(bg: Color, radius: int, shadow: int = 6) -> StyleBoxFlat:
 	return s
 
 
+# --- panels that follow the phone's screen corners ----------------------------
+## A panel sitting in a screen corner gets that corner rounded concentric with
+## the screen (radius = screen radius - gap); its other corners stay small.
+var corner_r := 30.0         # screen corner radius in UI units
+var corner_src := "guess"    # phone / manual / guess
+var corner_px := -1          # what the phone reported, in screen pixels
+var corner_manual := -1.0    # player's own value (-1 = automatic)
+var corner_info: Label
+var corner_slider: HSlider
+var _corner_ui_lock := false
+var _corner_boxes := []      # [StyleBoxFlat, outer corners, inner radius, panel]
+
+
+func _corner_box(bg: Color, outer: Array, inner_r: float, panel: Control, shadow: int = 6) -> StyleBoxFlat:
+	var sb := _soft(bg, int(inner_r), shadow)
+	sb.set_content_margin_all(10)
+	_corner_boxes.append([sb, outer, inner_r, panel])
+	panel.resized.connect(_apply_corners)
+	return sb
+
+
+func _apply_corners() -> void:
+	for cb in _corner_boxes:
+		var sb: StyleBoxFlat = cb[0]
+		var outer: Array = cb[1]
+		var inner: float = cb[2]
+		var panel: Control = cb[3]
+		var short := minf(panel.size.x, panel.size.y)
+		if short <= 1.0:
+			short = 80.0
+		var r := clampf(corner_r - EDGE, inner, maxf(inner, short * 0.5))
+		var ri := int(round(r))
+		var ii := int(round(inner))
+		sb.corner_radius_top_left = ri if "tl" in outer else ii
+		sb.corner_radius_top_right = ri if "tr" in outer else ii
+		sb.corner_radius_bottom_left = ri if "bl" in outer else ii
+		sb.corner_radius_bottom_right = ri if "br" in outer else ii
+		sb.corner_detail = 16
+		# keep the content clear of a big curve
+		var extra := (r - inner) * 0.3
+		var m_l := 10.0 + (extra if ("tl" in outer or "bl" in outer) else 0.0)
+		var m_r := 10.0 + (extra if ("tr" in outer or "br" in outer) else 0.0)
+		if absf(sb.content_margin_left - m_l) > 0.5 or absf(sb.content_margin_right - m_r) > 0.5:
+			sb.content_margin_left = m_l
+			sb.content_margin_right = m_r
+	if corner_info != null:
+		var src_txt: String = {"phone": "read from your phone", "manual": "set by you", "guess": "a guess (your phone didn't say)"}[corner_src]
+		var px_txt := (" (%d px)" % corner_px) if corner_px > 0 else ""
+		corner_info.text = "Screen corners: %d%s, %s. Slide until the panel corners run parallel to the screen's." % [int(round(corner_r)), px_txt, src_txt]
+		_corner_ui_lock = true
+		corner_slider.value = corner_r
+		_corner_ui_lock = false
+	if corner_mask:
+		corner_mask.queue_redraw()
+
+
+## The bottom bar shared by the dock and the placing / conveyor tools: both
+## bottom corners follow the screen. Returns [panel, row].
+func _bar_panel() -> Array:
+	var bar := PanelContainer.new()
+	bar.anchor_top = 1.0
+	bar.anchor_bottom = 1.0
+	bar.anchor_left = 0.0
+	bar.anchor_right = 1.0
+	bar.offset_left = EDGE
+	bar.offset_right = -EDGE
+	bar.offset_top = -BAR_TOP
+	bar.offset_bottom = -EDGE
+	bar.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.76), ["bl", "br"], 22.0, bar, 8))
+	bar.visible = false
+	ui.add_child(bar)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 8)
+	bar.add_child(row)
+	return [bar, row]
+
+
+## A round icon button without its own plate (for icons inside a panel).
+func _icon_button(size: float, draw_icon: Callable, cb: Callable) -> Button:
+	var b := _round_button(size, draw_icon, cb)
+	var r := int(size / 2.0)
+	b.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+	b.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+	b.add_theme_stylebox_override("pressed", _soft(Color("#dff3ef"), r, 0))
+	b.add_theme_stylebox_override("hover_pressed", _soft(Color("#dff3ef"), r, 0))
+	return b
+
+
+## Ask Android how round the screen corners are (Android 12+). -1 if it can't say.
+## Guarded: if a previous start died during this, it is never tried again.
+func _phone_corner_px() -> int:
+	if OS.get_name() != "Android" or not Engine.has_singleton("AndroidRuntime"):
+		return -1
+	var probe := "user://corner_probe.txt"
+	if FileAccess.file_exists(probe):
+		return -1
+	var f := FileAccess.open(probe, FileAccess.WRITE)
+	if f:
+		f.store_string("probing")
+		f.close()
+	var best := -1
+	var rt = Engine.get_singleton("AndroidRuntime")
+	var act = rt.getActivity() if rt != null else null
+	var win = act.getWindow() if act != null else null
+	var dv = win.getDecorView() if win != null else null
+	var ins = dv.getRootWindowInsets() if dv != null else null
+	if ins != null:
+		for pos in [0, 1, 2, 3]:   # RoundedCorner.POSITION_TOP_LEFT .. BOTTOM_LEFT
+			var rc = ins.getRoundedCorner(pos)
+			if rc != null:
+				best = maxi(best, int(rc.getRadius()))
+	DirAccess.remove_absolute(probe)
+	return best
+
+
+func _detect_corner() -> void:
+	if _args.has("corner"):
+		corner_r = float(_args["corner"])
+		corner_src = "manual"
+	elif corner_manual >= 0.0:
+		corner_r = corner_manual
+		corner_src = "manual"
+	else:
+		corner_px = _phone_corner_px()
+		if corner_px > 0:
+			corner_r = corner_px / _ui_scale()
+			corner_src = "phone"
+		else:
+			corner_r = 30.0
+			corner_src = "guess"
+	_apply_corners()
+
+
+const SETTINGS_FILE := "user://settings.cfg"
+
+
+func _load_settings() -> void:
+	if no_save and not _args.has("savetest"):
+		return
+	var cf := ConfigFile.new()
+	if cf.load(SETTINGS_FILE) == OK:
+		corner_manual = float(cf.get_value("ui", "corner", -1.0))
+
+
+func _save_settings() -> void:
+	if no_save:
+		return
+	if corner_src == "manual" and not _args.has("corner"):
+		corner_manual = corner_r
+	var cf := ConfigFile.new()
+	cf.set_value("ui", "corner", corner_manual)
+	cf.save(SETTINGS_FILE)
+
+
+## Screenshot aid (--corner=N): blacks out what lies outside the phone's corners.
+var corner_mask: Control
+
+
+func _draw_corner_mask() -> void:
+	var sz := corner_mask.size
+	var r := corner_r
+	for c in [[Vector2(r, r), PI, Vector2(0, 0)], [Vector2(sz.x - r, r), -PI / 2.0, Vector2(sz.x, 0)],
+			[Vector2(sz.x - r, sz.y - r), 0.0, Vector2(sz.x, sz.y)], [Vector2(r, sz.y - r), PI / 2.0, Vector2(0, sz.y)]]:
+		var pts := PackedVector2Array([c[2]])
+		for i in range(13):
+			var a: float = c[1] + i * (PI / 2.0) / 12.0
+			pts.append(c[0] + Vector2(cos(a), sin(a)) * r)
+		corner_mask.draw_colored_polygon(pts, Color.BLACK)
+
+
 func _label(text: String, size: int = 12, col: Color = Color("#3d4a52"), bold: bool = false) -> Label:
 	var l := Label.new()
 	l.text = text
@@ -1163,40 +1354,46 @@ func _build_ui() -> void:
 
 	# goal card (top-left): the current goal and what's in the stores
 	var goal := PanelContainer.new()
-	goal.add_theme_stylebox_override("panel", _soft(Color(1, 1, 1, 0.72), 14))
-	goal.position = Vector2(10, 12)
+	goal.position = Vector2(EDGE, EDGE)
+	goal.custom_minimum_size = Vector2(150, 0)
 	goal.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	goal.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.74), ["tl"], 16.0, goal))
 	ui.add_child(goal)
 	goal_card = goal
 	goal_box = VBoxContainer.new()
-	goal_box.add_theme_constant_override("separation", 3)
+	goal_box.add_theme_constant_override("separation", 4)
 	goal_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	goal.add_child(goal_box)
 	_refresh_goal()
 
-	# time + weather chips (top-right)
+	# time, weather and menu: one pill in the top-right corner
+	var pill := PanelContainer.new()
+	pill.anchor_left = 1.0
+	pill.anchor_right = 1.0
+	pill.offset_left = -170
+	pill.offset_right = -EDGE
+	pill.offset_top = EDGE
+	pill.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	pill.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.74), ["tr"], 22.0, pill))
+	ui.add_child(pill)
 	var tr := HBoxContainer.new()
-	tr.anchor_left = 1.0
-	tr.anchor_right = 1.0
-	tr.offset_left = -142
-	tr.offset_right = -10
-	tr.offset_top = 12
-	tr.add_theme_constant_override("separation", 8)
-	ui.add_child(tr)
-	time_btn = _round_button(38, _icon_time, func():
+	tr.add_theme_constant_override("separation", 4)
+	tr.alignment = BoxContainer.ALIGNMENT_CENTER
+	pill.add_child(tr)
+	time_btn = _icon_button(36, _icon_time, func():
 		time_i = (time_i + 1) % TIMES.size()
 		_refresh_chips())
-	sky_btn = _round_button(38, _icon_sky, func():
+	sky_btn = _icon_button(36, _icon_sky, func():
 		weather_i = (weather_i + 1) % WEATHERS.size()
 		_refresh_chips())
-	menu_btn = _round_button(38, _icon_menu, _toggle_menu)
+	menu_btn = _icon_button(36, _icon_menu, _toggle_menu)
 	for b in [time_btn, sky_btn, menu_btn]:
 		var col := VBoxContainer.new()
-		col.add_theme_constant_override("separation", 1)
+		col.add_theme_constant_override("separation", 0)
+		col.custom_minimum_size = Vector2(46, 0)
 		col.add_child(b)
-		var cap := _label("", 9, Color(1, 1, 1, 0.95))
-		cap.add_theme_color_override("font_outline_color", Color(0.1, 0.2, 0.25, 0.5))
-		cap.add_theme_constant_override("outline_size", 3)
+		b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		var cap := _label("", 9, Color("#4f6b70"), true)
 		cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		col.add_child(cap)
 		b.set_meta("cap", cap)
@@ -1204,12 +1401,14 @@ func _build_ui() -> void:
 	menu_btn.get_meta("cap").text = "Menu"
 	# the little menu under the chips
 	menu_panel = PanelContainer.new()
-	menu_panel.add_theme_stylebox_override("panel", _soft(Color(1, 1, 1, 0.9), 14))
+	var mps := _soft(Color(1, 1, 1, 0.92), 18)
+	mps.set_content_margin_all(12)
+	menu_panel.add_theme_stylebox_override("panel", mps)
 	menu_panel.anchor_left = 1.0
 	menu_panel.anchor_right = 1.0
-	menu_panel.offset_left = -190
-	menu_panel.offset_right = -10
-	menu_panel.offset_top = 74
+	menu_panel.offset_left = -220
+	menu_panel.offset_right = -EDGE
+	menu_panel.offset_top = EDGE + 70
 	menu_panel.visible = false
 	ui.add_child(menu_panel)
 	var mv := VBoxContainer.new()
@@ -1234,6 +1433,47 @@ func _build_ui() -> void:
 			new_btn.text = "Tap again to start over")
 	mv.add_child(new_btn)
 	mv.add_child(_label("Your island saves by itself", 10, Color("#5a7478")))
+	# corner fit: panels in the screen corners follow the phone's own curve
+	var sep := HSeparator.new()
+	sep.add_theme_constant_override("separation", 6)
+	mv.add_child(sep)
+	mv.add_child(_label("Corner fit", 12, Color("#2f6f6a"), true))
+	corner_info = _label("", 10, Color("#5a7478"))
+	corner_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	corner_info.custom_minimum_size = Vector2(190, 0)
+	mv.add_child(corner_info)
+	var crow := HBoxContainer.new()
+	crow.add_theme_constant_override("separation", 6)
+	mv.add_child(crow)
+	corner_slider = HSlider.new()
+	corner_slider.min_value = 0.0
+	corner_slider.max_value = 70.0
+	corner_slider.step = 1.0
+	corner_slider.focus_mode = Control.FOCUS_NONE
+	corner_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	corner_slider.custom_minimum_size = Vector2(0, 30)
+	corner_slider.value_changed.connect(func(v: float):
+		if _corner_ui_lock:
+			return
+		corner_r = v
+		corner_src = "manual"
+		_save_settings()
+		_apply_corners())
+	crow.add_child(corner_slider)
+	var auto_btn := Button.new()
+	auto_btn.text = "Auto"
+	auto_btn.focus_mode = Control.FOCUS_NONE
+	auto_btn.add_theme_font_override("font", font_b)
+	auto_btn.add_theme_font_size_override("font_size", 11)
+	for k in ["font_color", "font_pressed_color", "font_hover_color"]:
+		auto_btn.add_theme_color_override(k, Color("#2f6f6a"))
+	for st in ["normal", "hover", "pressed"]:
+		auto_btn.add_theme_stylebox_override(st, _soft(Color("#e8f4f1"), 10, 2))
+	auto_btn.pressed.connect(func():
+		corner_manual = -1.0
+		_save_settings()
+		_detect_corner())
+	crow.add_child(auto_btn)
 
 	# perspective slider (lower right, above the dock)
 	var sc := VBoxContainer.new()
@@ -1241,10 +1481,10 @@ func _build_ui() -> void:
 	sc.anchor_right = 1.0
 	sc.anchor_top = 1.0
 	sc.anchor_bottom = 1.0
-	sc.offset_left = -38
-	sc.offset_right = -8
-	sc.offset_top = -300
-	sc.offset_bottom = -92
+	sc.offset_left = -38 - EDGE + 8
+	sc.offset_right = -EDGE + 2
+	sc.offset_top = -(BAR_TOP + 230)
+	sc.offset_bottom = -(BAR_TOP + 14)
 	sc.add_theme_constant_override("separation", 2)
 	ui.add_child(sc)
 	view_slider_box = sc
@@ -1287,7 +1527,7 @@ func _build_ui() -> void:
 	toast.anchor_right = 0.5
 	toast.offset_left = -150
 	toast.offset_right = 150
-	toast.offset_top = 92
+	toast.offset_top = EDGE + 104
 	toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	toast.add_theme_color_override("font_outline_color", Color(1, 1, 1, 0.9))
 	toast.add_theme_constant_override("outline_size", 6)
@@ -1295,15 +1535,17 @@ func _build_ui() -> void:
 
 	# drawer (floating card row)
 	drawer = PanelContainer.new()
-	drawer.add_theme_stylebox_override("panel", _soft(Color(1, 1, 1, 0.78), 18, 8))
+	var ds := _soft(Color(1, 1, 1, 0.8), 22, 8)
+	ds.set_content_margin_all(10)
+	drawer.add_theme_stylebox_override("panel", ds)
 	drawer.anchor_top = 1.0
 	drawer.anchor_bottom = 1.0
 	drawer.anchor_left = 0.0
 	drawer.anchor_right = 1.0
-	drawer.offset_left = 10
-	drawer.offset_right = -10
-	drawer.offset_top = -170
-	drawer.offset_bottom = -78
+	drawer.offset_left = EDGE
+	drawer.offset_right = -EDGE
+	drawer.offset_top = -DRAWER_TOP
+	drawer.offset_bottom = -(BAR_TOP + 8)
 	drawer.modulate.a = 0.0
 	drawer.visible = false
 	ui.add_child(drawer)
@@ -1311,30 +1553,25 @@ func _build_ui() -> void:
 	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	drawer.add_child(scroll)
 	drawer_row = HBoxContainer.new()
-	drawer_row.add_theme_constant_override("separation", 8)
+	drawer_row.add_theme_constant_override("separation", 10)
 	scroll.add_child(drawer_row)
 
 	# dock (bottom): floating round category buttons
-	dock = HBoxContainer.new()
-	dock.anchor_top = 1.0
-	dock.anchor_bottom = 1.0
-	dock.anchor_right = 1.0
-	dock.offset_top = -70
-	dock.offset_bottom = -10
-	dock.alignment = BoxContainer.ALIGNMENT_CENTER
-	dock.add_theme_constant_override("separation", 12)
-	ui.add_child(dock)
+	var dk: Array = _bar_panel()
+	dock = dk[0]
+	var dock_row: HBoxContainer = dk[1]
+	dock.visible = true
 	for cat in ["extract", "process", "logistics", "power", "decor"]:
 		var col2 := VBoxContainer.new()
-		col2.add_theme_constant_override("separation", 1)
-		dock.add_child(col2)
-		var b2 := _round_button(48, _icon_tex.bind(cat), _on_dock.bind(cat))
+		col2.add_theme_constant_override("separation", 0)
+		col2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		dock_row.add_child(col2)
+		var b2 := _round_button(46, _icon_tex.bind(cat), _on_dock.bind(cat))
 		b2.toggle_mode = true
+		b2.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		b2.gui_input.connect(_dock_gui.bind(cat))
 		col2.add_child(b2)
-		var l := _label(cat.capitalize(), 9, Color(1, 1, 1, 0.95))
-		l.add_theme_color_override("font_outline_color", Color(0.1, 0.2, 0.25, 0.55))
-		l.add_theme_constant_override("outline_size", 3)
+		var l := _label(cat.capitalize(), 9, Color("#4f6b70"), true)
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		col2.add_child(l)
 		dock_buttons[cat] = b2
@@ -1628,11 +1865,14 @@ func _refresh_goal() -> void:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 4)
 		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		store_icons.clear()
 		for it in ITEMS:
 			var n := int(inv.get(it, 0))
 			if n <= 0:
 				continue
-			row.add_child(_item_icon(it, 13))
+			var sic := _item_icon(it, 13)
+			store_icons[it] = sic
+			row.add_child(sic)
 			var l := _label(str(n), 11, Color("#3d4a52"), true)
 			l.custom_minimum_size = Vector2(18, 0)
 			row.add_child(l)
@@ -1730,11 +1970,12 @@ func _open_drawer(cat: String) -> void:
 	drawer.visible = true
 	if drawer_tween and drawer_tween.is_valid():
 		drawer_tween.kill()
-	drawer.offset_top = -150
-	drawer.offset_bottom = -58
+	drawer.offset_top = -DRAWER_TOP + 22.0
+	drawer.offset_bottom = -(BAR_TOP + 8) + 22.0
+	view_slider_box.visible = false   # the slider would sit behind the drawer
 	drawer_tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	drawer_tween.tween_property(drawer, "offset_top", -172.0, 0.28)
-	drawer_tween.tween_property(drawer, "offset_bottom", -80.0, 0.28)
+	drawer_tween.tween_property(drawer, "offset_top", -DRAWER_TOP, 0.28)
+	drawer_tween.tween_property(drawer, "offset_bottom", -(BAR_TOP + 8), 0.28)
 	drawer_tween.tween_property(drawer, "modulate:a", 1.0, 0.18)
 
 
@@ -1745,10 +1986,12 @@ func _close_drawer() -> void:
 	if drawer_tween and drawer_tween.is_valid():
 		drawer_tween.kill()
 	drawer_tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	drawer_tween.tween_property(drawer, "offset_top", -150.0, 0.16)
-	drawer_tween.tween_property(drawer, "offset_bottom", -58.0, 0.16)
+	drawer_tween.tween_property(drawer, "offset_top", -DRAWER_TOP + 22.0, 0.16)
+	drawer_tween.tween_property(drawer, "offset_bottom", -(BAR_TOP + 8) + 22.0, 0.16)
 	drawer_tween.tween_property(drawer, "modulate:a", 0.0, 0.16)
-	drawer_tween.chain().tween_callback(func(): drawer.visible = false)
+	drawer_tween.chain().tween_callback(func():
+		drawer.visible = false
+		view_slider_box.visible = dock.visible)
 
 
 func _build_prop(key: String, parent: Node3D, v: int = -1) -> Dictionary:
@@ -1830,7 +2073,7 @@ func _size_of(key: String) -> int:
 func _card(card: Array) -> Control:
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(92, 84)
+	b.custom_minimum_size = Vector2(100, 92)
 	b.add_theme_stylebox_override("normal", _soft(Color("#fbf6ec"), 12, 3))
 	b.add_theme_stylebox_override("hover", _soft(Color("#fffaf0"), 12, 3))
 	b.add_theme_stylebox_override("pressed", _soft(Color("#e6f4f0"), 12, 2))
@@ -2065,7 +2308,7 @@ func _clear_summary(list: Array) -> String:
 
 func _add_inv(item: String, n: int) -> void:
 	inv[item] = int(inv.get(item, 0)) + n
-	_refresh_goal()
+	_goal_dirty = true   # the card rebuilds once per frame, however many things were chopped
 
 
 ## Chop / dig up a tree, bush or rock: it topples or crumbles and its wood,
@@ -2090,14 +2333,17 @@ func _clear_nature(e: Dictionary, anim: bool = true) -> void:
 		var axis := Vector3(fall.y, 0, -fall.x)
 		var b0 := pv.basis
 		var tw := create_tween()
-		tw.tween_method(func(a: float): pv.basis = Basis(axis, a) * b0, 0.0, 1.5, 0.55).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		# a quick shudder from the axe, then it goes over
+		tw.tween_method(func(a: float): pv.basis = Basis(Vector3(axis.z, 0, -axis.x), sin(a * TAU * 2.0) * 0.1 * (1.0 - a)) * b0, 0.0, 1.0, 0.2)
+		tw.tween_method(func(a: float): pv.basis = Basis(axis, a) * b0, 0.0, 1.5, 0.5).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 		tw.tween_callback(func(): _dust(pv.position + Vector3(-fall.x, 0, -fall.y) * 0.6, 0.5))
 		tw.tween_property(pv, "scale", Vector3(0.02, 0.02, 0.02), 0.3).set_delay(0.15)
 		tw.tween_callback(pv.queue_free)
 	else:
 		_dust(pv.position, 0.3)
 		var tw2 := create_tween()
-		tw2.tween_property(pv, "scale", Vector3(1.25, 0.05, 1.25), 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+		tw2.tween_property(pv, "scale", Vector3(1.15, 1.18, 1.15), 0.07)
+		tw2.tween_property(pv, "scale", Vector3(1.25, 0.05, 1.25), 0.2).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
 		tw2.tween_callback(pv.queue_free)
 
 
@@ -2298,7 +2544,6 @@ func port_taken(entry: Dictionary, i: int) -> bool:
 
 # --- belts ----------------------------------------------------------------
 var belts := []   # {id, a, da, ya, la, b, db, yb, lb, from, pts, mesh, items, len, obs}
-var belt_bar: Control
 var selected_belt = null
 var _next_belt_id := 1
 
@@ -2410,17 +2655,403 @@ func _belt_at(screen: Vector2) -> Variant:
 	return null
 
 
-func _select_belt(bl: Dictionary) -> void:
-	selected_belt = bl
-	belt_bar.visible = true
-	dock.visible = false
-	_toast("Conveyor selected")
-
-
 func _close_belt_bar() -> void:
+	if sel != null and sel["kind"] == "belt":
+		_deselect()
+
+
+# --- selection bubble: tap something, act on it right where it is ----------
+const NAMES := {"miner": "Pump Drill", "harvester": "Kelp Raft", "smelter": "Stone Kiln", "constructor": "Press Works",
+	"lamp": "Lamp Post", "laundry": "Washing Line", "foundation": "Foundation", "foundation2": "Big Foundation",
+	"hub": "Lighthouse", "crate": "Supply Crate", "tree": "Tree", "palm": "Palm", "bush": "Flower Bush", "rock": "Boulder"}
+var sel = null             # {kind: nature|building|belt|node, obj, at: Vector3}
+var bubble: PanelContainer
+var bubble_tail: Control
+var bubble_title: Label
+var bubble_sub: Label
+var axe_btn: Button
+var move_btn: Button
+var remove_btn: Button
+var _axe_down := false
+var _axe_moved := 0.0
+var _axe_swiped := false
+var swiping := false
+var _swipe_last := Vector2.ZERO
+var _swipe_count := 0
+var _swipe_gain := {}
+var swipe_cursor: Control
+var _swipe_taught := false
+
+
+func _build_bubble() -> void:
+	bubble = PanelContainer.new()
+	var bs := _soft(Color(1, 1, 1, 0.94), 18, 6)
+	bs.set_content_margin_all(8)
+	bubble.add_theme_stylebox_override("panel", bs)
+	bubble.visible = false
+	ui.add_child(bubble)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 4)
+	bubble.add_child(v)
+	bubble_title = _label("", 12, Color("#2f6f6a"), true)
+	bubble_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(bubble_title)
+	bubble_sub = _label("", 9, Color("#5a7478"))
+	bubble_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(bubble_sub)
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 8)
+	v.add_child(row)
+	axe_btn = _round_button(52, placer._ic_axe, _on_axe_pressed)
+	axe_btn.gui_input.connect(_axe_input)
+	row.add_child(axe_btn)
+	move_btn = _round_button(42, _icon_move, func():
+		if sel != null and sel["kind"] in ["nature", "building"]:
+			var e: Dictionary = sel["obj"]
+			_placing_changed(true)
+			placer.begin(e["key"], e))
+	row.add_child(move_btn)
+	remove_btn = _round_button(42, placer._ic_trash, func():
+		if sel == null:
+			return
+		if sel["kind"] == "belt":
+			_remove_belt(sel["obj"])
+		elif sel["kind"] == "building":
+			_remove_placed(sel["obj"], true)
+		_deselect()
+		_changed())
+	row.add_child(remove_btn)
+	bubble_tail = Control.new()
+	bubble_tail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bubble_tail.custom_minimum_size = Vector2(18, 10)
+	bubble_tail.size = Vector2(18, 10)
+	bubble_tail.draw.connect(func():
+		bubble_tail.draw_colored_polygon(PackedVector2Array([Vector2(0, 0), Vector2(18, 0), Vector2(9, 10)]), Color(1, 1, 1, 0.94)))
+	bubble_tail.visible = false
+	ui.add_child(bubble_tail)
+	swipe_cursor = Control.new()
+	swipe_cursor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	swipe_cursor.size = Vector2(56, 56)
+	swipe_cursor.pivot_offset = Vector2(28, 28)
+	swipe_cursor.draw.connect(func():
+		swipe_cursor.draw_circle(Vector2(28, 28), 26, Color(1, 1, 1, 0.85))
+		placer._ic_axe(swipe_cursor, Vector2(28, 28), 17.0)
+		if _swipe_count > 1:
+			swipe_cursor.draw_string(font_b, Vector2(40, 12), "x%d" % _swipe_count, HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color("#2f6f6a")))
+	swipe_cursor.visible = false
+	ui.add_child(swipe_cursor)
+
+
+func _icon_move(ci: Control, c: Vector2, r: float) -> void:
+	# four little arrows: pick it up and put it somewhere else
+	var col := INK
+	for d in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
+		var tip: Vector2 = c + d * r * 0.85
+		var n := Vector2(-d.y, d.x)
+		ci.draw_line(c + d * r * 0.2, tip - d * r * 0.2, col, r * 0.16, true)
+		ci.draw_colored_polygon(PackedVector2Array([tip, tip - d * r * 0.32 + n * r * 0.22, tip - d * r * 0.32 - n * r * 0.22]), col)
+
+
+func _tap_select(screen: Vector2) -> void:
+	var e = _placed_at(screen)
+	if e != null:
+		if e["key"] in PL.NATURE:
+			if sel != null and sel["obj"] == e:
+				_chop(e)   # tapping the selected tree again chops it
+				_deselect()
+				return
+			_select("nature", e, Vector3(e["pos"].x, e["y"] + NATURE_SHAPE[e["key"]][0] * 0.85, e["pos"].y))
+		else:
+			var f: Array = PL.FOOT[e["key"]]
+			_select("building", e, Vector3(e["pos"].x, e["y"] + 0.4 + maxf(f[0].x, f[0].y) * 0.35, e["pos"].y))
+		return
+	var bl = _belt_at(screen)
+	if bl != null:
+		var hit := _screen_to_ground(screen)
+		_select("belt", bl, hit + Vector3(0, 0.25, 0))
+		return
+	var nd = _node_at(screen)
+	if nd != null:
+		_select("node", nd, Vector3(nd["pos"].x, gy(nd["pos"].x, nd["pos"].y) + 0.45, nd["pos"].y))
+		return
+	_deselect()
+
+
+func _select(kind: String, obj, at: Vector3) -> void:
+	sel = {"kind": kind, "obj": obj, "at": at}
+	selected_belt = obj if kind == "belt" else null
+	axe_btn.visible = kind == "nature"
+	move_btn.visible = kind == "nature" or kind == "building"
+	remove_btn.visible = kind == "belt" or (kind == "building" and not (obj["key"] in PL.KEEP))
+	match kind:
+		"nature":
+			bubble_title.text = "%s  %s" % [NAMES[obj["key"]], _yield_text(_nature_yield(obj))]
+			bubble_sub.text = "Tap it again to chop" if _swipe_taught else "Tap again to chop - or drag the axe across trees"
+		"building":
+			bubble_title.text = NAMES.get(obj["key"], obj["key"].capitalize())
+			bubble_sub.text = "Move it, or take it down" if remove_btn.visible else "Move it anywhere"
+		"belt":
+			bubble_title.text = "Conveyor"
+			bubble_sub.text = "Carrying %s" % belt_item(obj).replace("_", " ") if belt_item(obj) != "" else "Empty for now"
+		"node":
+			var nm: String = IL.NODE_NAMES[obj["type"]]
+			bubble_title.text = ("Rich " + nm.to_lower()) if obj["rich"] else nm
+			bubble_sub.text = "Drills will go here soon"
+	bubble.reset_size()
+	bubble.visible = true
+	bubble_tail.visible = true
+	_update_bubble()
+
+
+func _deselect() -> void:
+	sel = null
 	selected_belt = null
-	belt_bar.visible = false
-	dock.visible = true
+	if bubble:
+		bubble.visible = false
+		bubble_tail.visible = false
+
+
+## Keep the bubble just above what it points at (it follows the camera).
+func _update_bubble() -> void:
+	if sel == null or bubble == null:
+		return
+	var alive := true
+	match sel["kind"]:
+		"nature", "building":
+			alive = placed.has(sel["obj"])
+		"belt":
+			alive = belts.has(sel["obj"])
+	if not alive:
+		_deselect()
+		return
+	var top: Vector3 = sel["at"]
+	if cam.is_position_behind(top) or swiping:
+		bubble.visible = false
+		bubble_tail.visible = false
+		return
+	bubble.visible = true
+	bubble_tail.visible = true
+	var sp := cam.unproject_position(top)
+	var vs := get_viewport().get_visible_rect().size
+	var bs := bubble.size
+	var pos := sp - Vector2(bs.x * 0.5, bs.y + 14.0)
+	pos.x = clampf(pos.x, EDGE, vs.x - EDGE - bs.x)
+	pos.y = clampf(pos.y, EDGE + 74.0, vs.y - BAR_TOP - bs.y - 24.0)
+	bubble.position = pos
+	bubble_tail.position = Vector2(clampf(sp.x - 9.0, pos.x + 14.0, pos.x + bs.x - 32.0), pos.y + bs.y - 1.0)
+
+
+func _on_axe_pressed() -> void:
+	if _axe_swiped:
+		_axe_swiped = false
+		return
+	if sel != null and sel["kind"] == "nature":
+		_chop(sel["obj"])
+	_deselect()
+
+
+## Drag from the axe: every tree, bush or rock the finger passes over is chopped.
+func _axe_input(ev: InputEvent) -> void:
+	if ev is InputEventScreenTouch:
+		if ev.pressed:
+			_axe_down = true
+			_axe_moved = 0.0
+			_axe_swiped = false
+		else:
+			_axe_down = false
+			if swiping:
+				_end_swipe()
+		axe_btn.accept_event()
+	elif ev is InputEventScreenDrag and _axe_down:
+		var p: Vector2 = axe_btn.global_position + ev.position
+		_axe_moved += ev.relative.length()
+		if not swiping and _axe_moved > 14.0:
+			_start_swipe(p)
+		if swiping:
+			_swipe_to(p)
+		axe_btn.accept_event()
+
+
+func _start_swipe(p: Vector2) -> void:
+	swiping = true
+	_axe_swiped = true
+	_swipe_taught = true
+	_swipe_count = 0
+	_swipe_gain = {}
+	_swipe_last = p
+	if sel != null and sel["kind"] == "nature":
+		_chop(sel["obj"])
+	swipe_cursor.visible = true
+	swipe_cursor.position = p - swipe_cursor.size * 0.5
+
+
+func _swipe_to(p: Vector2) -> void:
+	# step along the finger's path so a quick swipe doesn't skip trees
+	var n := int(_swipe_last.distance_to(p) / 10.0) + 1
+	for i in range(1, n + 1):
+		var q := _swipe_last.lerp(p, float(i) / n)
+		var e = _nature_at(q, 4.0)
+		if e != null:
+			_chop(e)
+	_swipe_last = p
+	swipe_cursor.position = p - swipe_cursor.size * 0.5 + Vector2(18, -30)
+	swipe_cursor.rotation = sin(t * 18.0) * 0.25
+	swipe_cursor.queue_redraw()
+
+
+func _end_swipe() -> void:
+	swiping = false
+	swipe_cursor.visible = false
+	if _swipe_count > 1:
+		_toast("Chopped %d!  %s" % [_swipe_count, _yield_text(_swipe_gain)])
+	_deselect()
+
+
+# --- chopping, with a bit of joy ------------------------------------------------
+var debris := []
+var store_icons := {}
+var _chip_mesh: BoxMesh
+var _chip_mats := {}
+var _last_buzz := 0
+var _goal_dirty := false
+
+
+func _chop(e: Dictionary) -> void:
+	if not placed.has(e):
+		return
+	var gain := _nature_yield(e)
+	var top := Vector3(e["pos"].x, e["y"] + NATURE_SHAPE[e["key"]][0] * 0.6, e["pos"].y)
+	var from := cam.unproject_position(top) if not cam.is_position_behind(top) else get_viewport().get_visible_rect().size * 0.5
+	_burst(e)
+	_clear_nature(e)
+	_fly_items(gain, from)
+	_buzz()
+	if swiping:
+		_swipe_count += 1
+		for it in gain:
+			_swipe_gain[it] = _swipe_gain.get(it, 0) + gain[it]
+	_changed()
+
+
+func _buzz(ms: int = 22) -> void:
+	if OS.get_name() == "Android" and Time.get_ticks_msec() - _last_buzz > 60:
+		_last_buzz = Time.get_ticks_msec()
+		Input.vibrate_handheld(ms)
+
+
+## Wood chips and leaves, splinters of stone, petals: little bits that fly and bounce.
+func _burst(e: Dictionary) -> void:
+	if _chip_mesh == null:
+		_chip_mesh = BoxMesh.new()
+		_chip_mesh.size = Vector3(0.07, 0.035, 0.05)
+	var at := Vector3(e["pos"].x, e["y"], e["pos"].y)
+	var cols: Array = []
+	var leaves: Array = []
+	match e["key"]:
+		"tree", "palm":
+			cols = [Color("#d4a56c"), Color("#b98552"), Color("#8a6446")]
+			leaves = [Color("#6cb54e"), Color("#4f9440"), Color("#9fbf4e")]
+		"bush":
+			cols = [Color("#5ea64a"), Color("#82c45a")]
+			leaves = [Color("#ff9ab8"), Color("#ffe27a"), Color("#ffffff")]
+		_:
+			cols = [Color("#bcb7c4"), Color("#a3a0b2"), Color("#d6d0c6")]
+	var h: float = NATURE_SHAPE[e["key"]][0]
+	for i in range(9):
+		var c: Color = cols[i % cols.size()]
+		if not _chip_mats.has(c):
+			var m := StandardMaterial3D.new()
+			m.albedo_color = c
+			m.roughness = 0.9
+			_chip_mats[c] = m
+		var mi := MeshInstance3D.new()
+		mi.mesh = _chip_mesh
+		mi.material_override = _chip_mats[c]
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.position = at + Vector3(randf_range(-0.1, 0.1), 0.15 + randf() * 0.2, randf_range(-0.1, 0.1))
+		world.add_child(mi)
+		debris.append({"n": mi, "v": Vector3(randf_range(-1.7, 1.7), randf_range(1.6, 3.0), randf_range(-1.7, 1.7)),
+			"t": 0.0, "life": randf_range(0.7, 1.0), "spin": Vector3(randf_range(-9, 9), randf_range(-9, 9), randf_range(-9, 9)), "leaf": false})
+	for i in range(leaves.size() * 3):
+		var sp := Sprite3D.new()
+		sp.texture = puff_tex
+		sp.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		sp.shaded = false
+		sp.transparent = true
+		sp.pixel_size = 0.0045
+		sp.modulate = leaves[i % leaves.size()]
+		sp.position = at + Vector3(randf_range(-0.3, 0.3), h * randf_range(0.5, 1.0), randf_range(-0.3, 0.3))
+		world.add_child(sp)
+		debris.append({"n": sp, "v": Vector3(randf_range(-0.8, 0.8), randf_range(0.2, 1.0), randf_range(-0.8, 0.8)),
+			"t": 0.0, "life": randf_range(1.0, 1.5), "spin": Vector3.ZERO, "leaf": true})
+
+
+func _update_debris(dt: float) -> void:
+	if debris.is_empty():
+		return
+	var keep := []
+	for d in debris:
+		var n: Node3D = d["n"]
+		if not is_instance_valid(n):
+			continue
+		d["t"] += dt
+		var v: Vector3 = d["v"]
+		if d["leaf"]:
+			v.y = maxf(v.y - dt * 2.0, -0.6)   # leaves drift down
+			v.x += sin(d["t"] * 5.0) * dt * 1.5
+		else:
+			v.y -= 9.0 * dt
+		n.position += v * dt
+		var ground := gy(n.position.x, n.position.z) + 0.02
+		if n.position.y < ground:
+			n.position.y = ground
+			v = Vector3(v.x * 0.45, absf(v.y) * 0.3, v.z * 0.45)
+		d["v"] = v
+		if not d["leaf"]:
+			n.rotation += (d["spin"] as Vector3) * dt
+		var k := 1.0 - smoothstep(d["life"] * 0.6, d["life"], d["t"])
+		n.scale = Vector3.ONE * maxf(k, 0.01)
+		if d["t"] >= d["life"]:
+			n.queue_free()
+		else:
+			keep.append(d)
+	debris = keep
+
+
+## The gathered wood / fiber / stone flies up into the stores row.
+func _fly_items(gain: Dictionary, from: Vector2) -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame   # let the stores row lay itself out first
+	var k := 0
+	for it in gain:
+		var tc = store_icons.get(it)
+		var to: Vector2 = (tc as Control).global_position + (tc as Control).size * 0.5 if tc != null and is_instance_valid(tc) else goal_card.global_position + Vector2(60, 40)
+		for j in range(mini(int(gain[it]), 4)):
+			var ic := _item_icon(it, 20)
+			ic.size = Vector2(20, 20)
+			ic.position = from + Vector2(randf_range(-16, 16), randf_range(-12, 12)) - Vector2(10, 10)
+			ui.add_child(ic)
+			var mid := ic.position + Vector2(randf_range(-36, 36), -randf_range(26, 60))
+			var tw := create_tween()
+			tw.tween_property(ic, "position", mid, 0.22).set_delay(k * 0.05).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+			tw.tween_property(ic, "position", to - Vector2(10, 10), 0.42).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
+			tw.parallel().tween_property(ic, "scale", Vector2(0.7, 0.7), 0.42)
+			tw.tween_callback(func():
+				ic.queue_free()
+				_pulse_store(it))
+			k += 1
+
+
+func _pulse_store(it: String) -> void:
+	var tc = store_icons.get(it)
+	if tc == null or not is_instance_valid(tc):
+		return
+	var c: Control = tc
+	c.pivot_offset = c.size * 0.5
+	var tw := create_tween()
+	tw.tween_property(c, "scale", Vector2(1.5, 1.5), 0.08)
+	tw.tween_property(c, "scale", Vector2.ONE, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
 # --- grass occupancy -------------------------------------------------------
@@ -2557,6 +3188,8 @@ func _start_placing(key: String) -> void:
 func _placing_changed(on: bool) -> void:
 	if dock:
 		dock.visible = not on
+	if on:
+		_deselect()
 
 
 ## Ray from the screen to the ground (refined twice against real terrain height).
@@ -2588,8 +3221,14 @@ func _placed_at(screen: Vector2) -> Variant:
 		var ob: Dictionary = e["obstacle"]
 		if placer._point_in(g, ob):
 			return e
-	# Trees and bushes are picked by how they look on screen (trunk to crown),
-	# so tapping a canopy works; where two overlap, the one in front wins.
+	return _nature_at(screen)
+
+
+## Trees and bushes are picked by how they look on screen (trunk to crown),
+## so tapping a canopy works; where two overlap, the one in front wins.
+func _nature_at(screen: Vector2, slop: float = 10.0) -> Variant:
+	var hit := _screen_to_ground(screen)
+	var g := Vector2(hit.x, hit.z)
 	var right: Vector3 = cam.global_transform.basis.x.normalized()
 	var best = null
 	var best_depth := INF
@@ -2607,7 +3246,7 @@ func _placed_at(screen: Vector2) -> Variant:
 		var st := cam.unproject_position(top)
 		var ppt := cam.unproject_position(top + right).distance_to(st)   # pixels per tile there
 		var d := Geometry2D.get_closest_point_to_segment(screen, sb, st).distance_to(screen)
-		if d > float(shape[1]) * ppt + 10.0:
+		if d > float(shape[1]) * ppt + slop:
 			continue
 		var depth := cam.global_position.distance_to(base)
 		if depth < best_depth:
@@ -2643,6 +3282,8 @@ func _unhandled_input(ev: InputEvent) -> void:
 	var tool = _active_tool()
 	if ev is InputEventScreenTouch:
 		if ev.pressed:
+			if swiping:
+				_end_swipe()   # a second finger ends a swipe-chop
 			touches[ev.index] = ev.position
 			moved[ev.index] = 0.0
 			pan_vel = Vector3.ZERO
@@ -2666,22 +3307,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 			elif tap and menu_panel != null and menu_panel.visible:
 				menu_panel.visible = false
 			elif tap:
-				var e = _placed_at(ev.position)
-				if e != null:
-					_close_belt_bar()
-					_placing_changed(true)
-					placer.begin(e["key"], e)
-				else:
-					var bl = _belt_at(ev.position)
-					if bl != null:
-						_select_belt(bl)
-					else:
-						if selected_belt != null:
-							_close_belt_bar()
-						var nd = _node_at(ev.position)
-						if nd != null:
-							var nm: String = IL.NODE_NAMES[nd["type"]]
-							_toast(("Rich " + nm.to_lower() if nd["rich"] else nm) + " - drills will go here")
+				_tap_select(ev.position)
 	elif ev is InputEventScreenDrag:
 		var prev: Vector2 = touches.get(ev.index, ev.position)
 		touches[ev.index] = ev.position
@@ -2718,25 +3344,6 @@ func _unhandled_input(ev: InputEvent) -> void:
 		yaw -= ev.relative.x * 0.01
 
 
-func _build_belt_bar() -> void:
-	belt_bar = HBoxContainer.new()
-	belt_bar.anchor_top = 1.0
-	belt_bar.anchor_bottom = 1.0
-	belt_bar.anchor_right = 1.0
-	belt_bar.offset_top = -66
-	belt_bar.offset_bottom = -12
-	belt_bar.alignment = BoxContainer.ALIGNMENT_CENTER
-	belt_bar.add_theme_constant_override("separation", 10)
-	belt_bar.visible = false
-	ui.add_child(belt_bar)
-	belt_bar.add_child(_round_button(48, placer._ic_trash, func():
-		if selected_belt != null:
-			_remove_belt(selected_belt)
-			_changed()
-		_close_belt_bar()))
-	belt_bar.add_child(_round_button(48, placer._ic_x, _close_belt_bar))
-
-
 func _shot(after: float, path: String) -> void:
 	await get_tree().create_timer(after).timeout
 	await RenderingServer.frame_post_draw
@@ -2768,6 +3375,15 @@ func _touch_ev(i: int, p: Vector2, down: bool) -> void:
 	e.pressed = down
 	Input.parse_input_event(e)
 	await get_tree().process_frame
+
+
+## Tap a button with a real touch at its centre.
+func _press(b: Control) -> void:
+	for i in range(3):
+		await get_tree().process_frame
+	var c := b.global_position + b.size * 0.5
+	await _touch_ev(0, c, true)
+	await _touch_ev(0, c, false)
 
 
 func _drag_ev(pairs: Array) -> void:
@@ -2953,9 +3569,9 @@ func _place_test() -> void:
 	var sp := cam.unproject_position(Vector3(target_p.x, placed[base + 1]["y"] + 0.1, target_p.y))
 	await _touch_ev(0, sp, true)
 	await _touch_ev(0, sp, false)
-	res["tap_selects"] = placer.active and placer.editing != null
-	if placer.editing != null:
-		placer.remove_selected()
+	res["tap_selects"] = sel != null and sel["obj"] == placed[base + 1] and bubble.visible and not placer.active
+	if sel != null:
+		await _press(remove_btn)
 	res["removed"] = placed.size() == base + 2   # foundation 1 + lamp remain
 	# 11) the tide: ground that's dry now but floods at high tide refuses buildings,
 	# and kelp rafts need water that stays deep at low tide
@@ -3050,6 +3666,8 @@ func _belt_test() -> void:
 	res["items_on_belt"] = belts[0]["items"].size() > 0
 	# 2) move the smelter through the real tap path; belts follow its ports
 	await _tap_world(_o3(9, pad_y + 0.3, 9))
+	res["tap_shows_bubble"] = sel != null and sel["obj"] == sm and move_btn.visible and remove_btn.visible
+	await _press(move_btn)
 	res["tap_selects_smelter"] = placer.active and placer.editing == sm
 	res["own_belts_not_yellow"] = placer.state == placer.OK
 	placer.raw = _o(9, 7)
@@ -3255,10 +3873,9 @@ func _belt_test() -> void:
 	var nb: Dictionary = second_bl
 	var mid: Vector3 = nb["pts"][nb["pts"].size() / 2]
 	await _tap_world(mid + Vector3(0, 0.1, 0))
-	res["tap_selects_belt"] = selected_belt == nb
+	res["tap_selects_belt"] = selected_belt == nb and remove_btn.visible
 	if selected_belt != null:
-		_remove_belt(selected_belt)
-		_close_belt_bar()
+		await _press(remove_btn)
 	res["belt_removed"] = belts.size() == before + 1 and first_bl["id"] not in belts.map(func(x): return x["from"])
 	var ok := true
 	for k in res:
@@ -3306,19 +3923,67 @@ func _nature_test() -> void:
 	res["palm_is_object"] = palm != null and palm["obstacle"]["kind"] == "nature"
 	# tap it through the real input path: it opens for moving, with an axe to chop it
 	await _tap_world(Vector3(palm["pos"].x, palm["y"], palm["pos"].y))
-	res["tap_opens_palm"] = placer.active and placer.editing == palm
+	res["tap_opens_bubble"] = sel != null and sel["obj"] == palm and axe_btn.visible and not placer.active
 	var wood0 := int(inv.get("wood", 0))
 	var fib0 := int(inv.get("fiber", 0))
 	var n_anims := anims.size()
-	placer.remove_selected()
+	await _press(axe_btn)
 	res["chop_gives_wood"] = int(inv.get("wood", 0)) == wood0 + 2 and int(inv.get("fiber", 0)) == fib0 + 1
 	res["chop_removes"] = not placed.has(palm) and not obstacles.has(palm["obstacle"])
 	res["chop_drops_anim"] = anims.size() == n_anims - 1
+	res["bubble_gone_after_chop"] = sel == null and not bubble.visible
 	for i in range(60):
 		await get_tree().process_frame
 	res["palm_freed"] = not is_instance_valid(palm["pivot"])
-	# move a bush: same object, new spot
 	var trng := RandomNumberGenerator.new()
+	# tap a tree, then tap it again: chopped
+	var tsp := _clear_spot(1.6)
+	var tt := _add_nature("tree", tsp, 2, trng)
+	await _tap_world(Vector3(tsp.x, tt["y"], tsp.y))
+	var got_sel: bool = sel != null and sel["obj"] == tt
+	var w1 := int(inv.get("wood", 0))
+	await _tap_world(Vector3(tsp.x, tt["y"], tsp.y))
+	res["tap_again_chops"] = got_sel and not placed.has(tt) and int(inv.get("wood", 0)) == w1 + 3
+	# swipe the axe across three trees: all three come down
+	var row_c := _clear_spot(3.2)
+	res["swipe_spot"] = row_c.x > 0
+	if row_c.x > 0:
+		var rt: Vector3 = cam.global_transform.basis.x
+		var side := Vector2(rt.x, rt.z).normalized()
+		var trio := []
+		for k in [-1, 0, 1]:
+			trio.append(_add_nature("tree", row_c + side * 1.1 * k, 1, trng))
+		target = Vector3(row_c.x, pad_y, row_c.y)
+		for i in range(30):
+			await get_tree().process_frame
+		_select("nature", trio[0], Vector3(trio[0]["pos"].x, trio[0]["y"] + 1.05, trio[0]["pos"].y))
+		for i in range(3):
+			await get_tree().process_frame
+		var w2 := int(inv.get("wood", 0))
+		var start_p := axe_btn.global_position + axe_btn.size * 0.5
+		var stops := [start_p]
+		for tr2 in trio:
+			stops.append(cam.unproject_position(Vector3(tr2["pos"].x, tr2["y"] + 0.9, tr2["pos"].y)))
+		await _touch_ev(0, start_p, true)
+		for k in range(stops.size() - 1):
+			await _drag_ev([[0, stops[k], stops[k + 1]]])
+		await _touch_ev(0, stops[stops.size() - 1], false)
+		var left := 0
+		for tr3 in trio:
+			if placed.has(tr3):
+				left += 1
+		res["swipe_chops_three"] = left == 0 and int(inv.get("wood", 0)) == w2 + 12 and not swiping
+		if left > 0:
+			print("swipe left=", left, " wood+", int(inv.get("wood", 0)) - w2, " swiping=", swiping)
+	# a selected tree chopped some other way closes its bubble
+	var lsp := _clear_spot(1.6)
+	var lone := _add_nature("tree", lsp, 0, trng)
+	_select("nature", lone, Vector3(lsp.x, lone["y"] + 1.0, lsp.y))
+	_chop(lone)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	res["bubble_follows_chop"] = sel == null and not bubble.visible
+	# move a bush: same object, new spot
 	var bspot := _clear_spot(1.6)
 	var bush = _add_nature("bush", bspot, 0, trng) if bspot.x > 0 else null
 	res["found_bush"] = bush != null

@@ -244,7 +244,7 @@ func remove_selected() -> void:
 	editing = null
 	cancel()
 	if old["key"] in NATURE:
-		game._clear_nature(old)   # chopped: it gives wood, fiber or stone
+		game._chop(old)   # chopped: it gives wood, fiber or stone
 	else:
 		game._remove_placed(old, true)
 	game._changed()
@@ -265,7 +265,7 @@ func rotate_step(sign: float) -> void:
 
 func cycle_snap() -> void:
 	snap_i = (snap_i + 1) % SNAPS.size()
-	snap_btn.text = "Snap: " + _snap_name()
+	snap_btn.text = _snap_name()
 	_update()
 
 
@@ -572,22 +572,16 @@ func _handle_input(ev: InputEvent) -> void:
 
 # ---------------------------------------------------------------------------
 func _build_ui() -> void:
-	bar = HBoxContainer.new()
-	bar.anchor_top = 1.0
-	bar.anchor_bottom = 1.0
-	bar.anchor_right = 1.0
-	bar.offset_top = -66
-	bar.offset_bottom = -12
-	bar.alignment = BoxContainer.ALIGNMENT_CENTER
-	bar.add_theme_constant_override("separation", 8)
-	bar.visible = false
-	game.ui.add_child(bar)
-	bar.add_child(game._round_button(44, _ic_rot.bind(-1.0), rotate_step.bind(-1.0)))
-	bar.add_child(game._round_button(44, _ic_rot.bind(1.0), rotate_step.bind(1.0)))
+	var bp: Array = game._bar_panel()
+	bar = bp[0]
+	var row: HBoxContainer = bp[1]
+	row.add_theme_constant_override("separation", 4)
+	row.add_child(game._round_button(40, _ic_rot.bind(-1.0), rotate_step.bind(-1.0)))
+	row.add_child(game._round_button(40, _ic_rot.bind(1.0), rotate_step.bind(1.0)))
 	snap_btn = Button.new()
-	snap_btn.text = "Snap: Grid"
+	snap_btn.text = "Grid"
 	snap_btn.focus_mode = Control.FOCUS_NONE
-	snap_btn.custom_minimum_size = Vector2(86, 44)
+	snap_btn.custom_minimum_size = Vector2(72, 40)
 	snap_btn.add_theme_font_override("font", game.font_b)
 	snap_btn.add_theme_font_size_override("font_size", 12)
 	snap_btn.add_theme_color_override("font_color", Color("#2f6f6a"))
@@ -596,19 +590,19 @@ func _build_ui() -> void:
 	for st in ["normal", "hover", "pressed"]:
 		snap_btn.add_theme_stylebox_override(st, game._soft(Color(1, 1, 1, 0.85), 22))
 	snap_btn.pressed.connect(cycle_snap)
-	bar.add_child(snap_btn)
-	remove_btn = game._round_button(44, _ic_remove, remove_selected)
-	bar.add_child(remove_btn)
-	bar.add_child(game._round_button(44, _ic_x, func(): cancel()))
-	place_btn = game._round_button(52, _ic_check, confirm)
-	bar.add_child(place_btn)
+	row.add_child(snap_btn)
+	remove_btn = game._round_button(40, _ic_remove, remove_selected)
+	row.add_child(remove_btn)
+	row.add_child(game._round_button(40, _ic_x, func(): cancel()))
+	place_btn = game._round_button(48, _ic_check, confirm)
+	row.add_child(place_btn)
 	hint = game._label("", 11, Color("#2f6f6a"), true)
 	hint.anchor_left = 0.0
 	hint.anchor_right = 1.0
 	hint.anchor_top = 1.0
 	hint.anchor_bottom = 1.0
-	hint.offset_top = -92
-	hint.offset_bottom = -72
+	hint.offset_top = -(game.BAR_TOP + 26)
+	hint.offset_bottom = -(game.BAR_TOP + 6)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_color_override("font_outline_color", Color(1, 1, 1, 0.9))
 	hint.add_theme_constant_override("outline_size", 6)

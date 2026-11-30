@@ -8,7 +8,7 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.10 (portrait)
+## Current build: v0.11 (portrait)
 
 **The island** is now 64 by 64 tiles (almost 7 times the old one): a forest of round broadleaf trees
 to the north-west, a meadow in the middle with the start pad, highlands to the north-east, a rocky
@@ -20,12 +20,21 @@ arrives.
 **Fresh start:** a new island begins with just the lighthouse hub, a supply crate and a lamp. The
 goal card (top-left) gives you the first goals, and the row under it shows your **stores**.
 
-**Nature:** every tree, palm, bush and rock is a real object. **Tap one** to drag it somewhere else, or
-tap the **axe** to chop it: trees and palms topple, bushes and rocks crumble, and you get **wood,
-fiber or stone** (for building costs, coming with production). Anything you build or a conveyor you
-lay over nature **clears it automatically**; the ghost turns yellow and says what it will clear and what
-you'll get. A tree or bush you plant beside another only "touches", it never clears it. Plant more
-from Decor.
+**Tapping things** shows a small bubble right above it instead of jumping into move mode:
+- **Trees, palms, bushes, rocks:** tap the **axe** (or just tap the tree again) to chop it. It
+  shudders and falls, chips and leaves fly, the phone gives a little buzz and the wood, fiber or stone
+  flies up into your stores. **Drag the axe** across trees to chop a whole row in one swipe. Move
+  picks it up to put it somewhere else.
+- **Buildings:** Move or take down (the lighthouse and supply crate can only move).
+- **Conveyors:** remove. **Resource nodes:** what they are.
+
+Anything you build or a conveyor you lay over nature **clears it automatically**; the ghost turns
+yellow and says what it will clear and what you'll get. Plant more from Decor.
+
+**UI that fits the phone:** the panels in the screen corners (goal card, the time/weather/menu pill,
+the bottom bar) are rounded **concentric with your phone's own screen corners**, read from Android
+(12 and newer). If the phone doesn't say, Menu has a **Corner fit** slider (Auto goes back to the
+phone's value).
 
 **The tide** never wrecks anything: ground is only buildable if it stays dry at high tide, kelp rafts
 only go where the water stays deep at low tide, and rafts ride up and down with the tide.
