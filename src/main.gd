@@ -96,6 +96,9 @@ func _ready() -> void:
 	if _args.has("selftest"):
 		_selftest()
 		return
+	if _args.has("inputtest"):
+		_inputtest()
+		return
 	if _args.has("demo") or not load_game():
 		new_game(int(_args.get("seed", str(randi() % 100000))))
 	if _args.has("demo"):
@@ -1084,3 +1087,97 @@ func _selftest() -> void:
 		print("  ", b.kind, " ", b.cell, " dir=", b.dir, " status=", b.status, " in=", b.inbuf, " out=", b.outbuf)
 	print("SELFTEST ", "PASS" if ok and got > 5 else "FAIL")
 	get_tree().quit(0 if ok and got > 5 else 1)
+
+
+func _touch(base_pos: Vector2, pressed: bool, idx: int = 0) -> void:
+	var ev := InputEventScreenTouch.new()
+	ev.index = idx
+	ev.pressed = pressed
+	ev.position = get_viewport().get_final_transform() * base_pos
+	Input.parse_input_event(ev)
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+
+func _drag(base_from: Vector2, base_to: Vector2, idx: int = 0) -> void:
+	var xf := get_viewport().get_final_transform()
+	var steps := 8
+	var prev := base_from
+	for i in range(1, steps + 1):
+		var p := base_from.lerp(base_to, float(i) / steps)
+		var ev := InputEventScreenDrag.new()
+		ev.index = idx
+		ev.position = xf * p
+		ev.relative = xf.basis_xform(p - prev)
+		Input.parse_input_event(ev)
+		prev = p
+		await get_tree().process_frame
+
+
+func _cell_to_base(c: Vector2i) -> Vector2:
+	var wp := _iso(Vector2(c) + Vector2(0.5, 0.5)) - Vector2(0, height_at(c))
+	return sv.get_canvas_transform() * wp
+
+
+## Drives the real input path with synthetic touches (needs a display).
+func _inputtest() -> void:
+	new_game(1234)
+	hud.rebuild()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var fails := []
+	# 1) tap-to-preview, tap-again-to-build a smelter
+	var spot = _find_spot("smelter", hub_cell + Vector2i(1, 1), 4, 9)
+	camera.position = _iso(Vector2(spot))
+	await get_tree().process_frame
+	set_mode("build", "smelter")
+	var p := _cell_to_base(spot)
+	await _touch(p, true)
+	await _touch(p, false)
+	if ghost_cell != spot:
+		fails.append("ghost at %s expected %s" % [ghost_cell, spot])
+	await _touch(p, true)
+	await _touch(p, false)
+	if not (occ.get(spot) != null and occ[spot].kind == "smelter"):
+		fails.append("smelter not placed")
+	# 2) drag a belt line
+	set_mode("build", "belt")
+	var a: Vector2i = spot + Vector2i(-1, 3)
+	var z: Vector2i = a + Vector2i(-4, 0)
+	for x in range(-6, 1):
+		_clear_decor_at(a + Vector2i(x, 0))
+	var before := belts.size()
+	await _touch(_cell_to_base(a), true)
+	await _drag(_cell_to_base(a), _cell_to_base(z))
+	await _touch(_cell_to_base(z), false)
+	var placed := belts.size() - before
+	if placed < 3:
+		fails.append("belt drag placed %d" % placed)
+	# 3) pan with one finger in normal mode
+	set_mode("none")
+	var cam0 := camera.position
+	await _touch(Vector2(300, 200), true)
+	await _drag(Vector2(300, 200), Vector2(200, 150))
+	await _touch(Vector2(200, 150), false)
+	if camera.position.distance_to(cam0) < 20:
+		fails.append("pan did not move camera")
+	# 4) pinch to zoom in
+	var z0 := zoom_i
+	await _touch(Vector2(250, 180), true, 0)
+	await _touch(Vector2(350, 180), true, 1)
+	await _drag(Vector2(350, 180), Vector2(450, 180), 1)
+	await _touch(Vector2(450, 180), false, 1)
+	await _touch(Vector2(250, 180), false, 0)
+	if zoom_i == z0:
+		fails.append("pinch did not zoom")
+	# 5) tap a machine to inspect
+	camera.position = _iso(Vector2(spot))
+	await get_tree().process_frame
+	var p2 := _cell_to_base(spot)
+	await _touch(p2, true)
+	await _touch(p2, false)
+	if selected == null:
+		fails.append("tap did not select")
+	print("INPUTTEST belts_placed=%d zoom=%d->%d selected=%s" % [placed, z0, zoom_i, selected != null])
+	print("INPUTTEST ", "PASS" if fails.is_empty() else "FAIL " + str(fails))
+	get_tree().quit(0 if fails.is_empty() else 1)
