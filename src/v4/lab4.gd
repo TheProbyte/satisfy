@@ -112,6 +112,10 @@ func _ready() -> void:
 	if _args.has("newislandtest"):
 		no_save = false
 		save_path = "user://test_island2.json"
+	if _args.has("settingstest"):
+		settings_path = "user://test_settings.cfg"
+		if FileAccess.file_exists(settings_path):
+			DirAccess.remove_absolute(settings_path)
 	if _args.has("savetest"):
 		no_save = false
 		save_path = "user://test_island.json"
@@ -230,6 +234,8 @@ func _ready() -> void:
 		_save_test(_args["savetest"])
 	if _args.has("newislandtest"):
 		_new_island_test()
+	if _args.has("settingstest"):
+		_settings_test()
 	if _args.has("rotshot"):
 		for e in placed:
 			if e["key"] == "smelter":
@@ -1149,18 +1155,56 @@ var corner_r := 30.0         # screen corner radius in UI units
 var corner_src := "guess"    # phone / manual / guess
 var corner_px := -1          # what the phone reported, in screen pixels
 var corner_manual := -1.0    # player's own value (-1 = automatic)
+var corner_dbg := ""         # how far asking the phone got (shown in the Menu)
 var corner_info: Label
 var corner_slider: HSlider
 var _corner_ui_lock := false
 var _corner_boxes := []      # [StyleBoxFlat, outer corners, inner radius, panel]
 
 
-func _corner_box(bg: Color, outer: Array, inner_r: float, panel: Control, shadow: int = 6) -> StyleBoxFlat:
+## inset(m) moves the panel to sit m units from its screen edges; height > 0
+## fixes the panel's short side (bars), otherwise its current size is used.
+func _corner_box(bg: Color, outer: Array, inner_r: float, panel: Control, inset: Callable, height: float = 0.0, shadow: int = 6) -> StyleBoxFlat:
 	var sb := _soft(bg, int(inner_r), shadow)
 	sb.set_content_margin_all(10)
-	_corner_boxes.append([sb, outer, inner_r, panel])
+	_corner_boxes.append([sb, outer, inner_r, panel, inset, height])
 	panel.resized.connect(_apply_corners)
 	return sb
+
+
+var bar_top := BAR_TOP      # where the bottom bar's top edge is now (it moves in on very round phones)
+
+
+func drawer_top() -> float:
+	return bar_top + 8.0 + 120.0
+
+
+func top_panels_bottom() -> float:
+	var b := EDGE + 70.0
+	for cb in _corner_boxes:
+		var pnl: Control = cb[3]
+		if ("tl" in cb[1] or "tr" in cb[1]) and pnl.is_inside_tree():
+			b = maxf(b, pnl.position.y + pnl.size.y)
+	return b
+
+
+## Everything that sits relative to the bars and the top panels.
+func _layout() -> void:
+	if drawer:
+		drawer.offset_bottom = -(bar_top + 8)
+		drawer.offset_top = -drawer_top()
+	if view_slider_box:
+		view_slider_box.offset_top = -(bar_top + 230)
+		view_slider_box.offset_bottom = -(bar_top + 14)
+	for tool in [placer, belt_tool]:
+		if tool != null and tool.hint != null:
+			tool.hint.offset_top = -(bar_top + 26)
+			tool.hint.offset_bottom = -(bar_top + 6)
+	var tb := top_panels_bottom()
+	if toast:
+		toast.offset_top = tb + 12.0
+	if menu_panel:
+		menu_panel.offset_top = tb + 8.0
 
 
 func _apply_corners() -> void:
@@ -1169,10 +1213,16 @@ func _apply_corners() -> void:
 		var outer: Array = cb[1]
 		var inner: float = cb[2]
 		var panel: Control = cb[3]
-		var short := minf(panel.size.x, panel.size.y)
+		var short: float = cb[5] if cb[5] > 0.0 else minf(panel.size.x, panel.size.y)
 		if short <= 1.0:
 			short = 80.0
-		var r := clampf(corner_r - EDGE, inner, maxf(inner, short * 0.5))
+		# concentric: radius = screen radius - gap. If the panel is too short for
+		# that radius, it moves further in from the corner (still concentric).
+		var m := maxf(EDGE, corner_r - short * 0.5)
+		(cb[4] as Callable).call(m)
+		if cb[5] > 0.0:
+			bar_top = m + BAR_H
+		var r := clampf(corner_r - m, inner, maxf(inner, short * 0.5))
 		var ri := int(round(r))
 		var ii := int(round(inner))
 		sb.corner_radius_top_left = ri if "tl" in outer else ii
@@ -1187,8 +1237,9 @@ func _apply_corners() -> void:
 		if absf(sb.content_margin_left - m_l) > 0.5 or absf(sb.content_margin_right - m_r) > 0.5:
 			sb.content_margin_left = m_l
 			sb.content_margin_right = m_r
+	_layout()
 	if corner_info != null:
-		var src_txt: String = {"phone": "read from your phone", "manual": "set by you", "guess": "a guess (your phone didn't say)"}[corner_src]
+		var src_txt: String = {"phone": "read from your phone", "manual": "set by you", "guess": "a guess (phone: %s)" % corner_dbg}[corner_src]
 		var px_txt := (" (%d px)" % corner_px) if corner_px > 0 else ""
 		corner_info.text = "Screen corners: %d%s, %s. Slide until the panel corners run parallel to the screen's." % [int(round(corner_r)), px_txt, src_txt]
 		_corner_ui_lock = true
@@ -1210,7 +1261,11 @@ func _bar_panel() -> Array:
 	bar.offset_right = -EDGE
 	bar.offset_top = -BAR_TOP
 	bar.offset_bottom = -EDGE
-	bar.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.76), ["bl", "br"], 22.0, bar, 8))
+	bar.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.76), ["bl", "br"], 22.0, bar, func(m: float):
+		bar.offset_left = m
+		bar.offset_right = -m
+		bar.offset_bottom = -m
+		bar.offset_top = -(m + BAR_H), BAR_H, 8))
 	bar.visible = false
 	ui.add_child(bar)
 	var row := HBoxContainer.new()
@@ -1234,26 +1289,42 @@ func _icon_button(size: float, draw_icon: Callable, cb: Callable) -> Button:
 ## Ask Android how round the screen corners are (Android 12+). -1 if it can't say.
 ## Guarded: if a previous start died during this, it is never tried again.
 func _phone_corner_px() -> int:
-	if OS.get_name() != "Android" or not Engine.has_singleton("AndroidRuntime"):
+	if OS.get_name() != "Android":
+		corner_dbg = "not Android"
+		return -1
+	if not Engine.has_singleton("AndroidRuntime"):
+		corner_dbg = "no AndroidRuntime"
 		return -1
 	var probe := "user://corner_probe.txt"
 	if FileAccess.file_exists(probe):
+		corner_dbg = "skipped (it failed before)"
 		return -1
 	var f := FileAccess.open(probe, FileAccess.WRITE)
 	if f:
 		f.store_string("probing")
 		f.close()
 	var best := -1
+	corner_dbg = "no runtime"
 	var rt = Engine.get_singleton("AndroidRuntime")
 	var act = rt.getActivity() if rt != null else null
+	if act != null:
+		corner_dbg = "no window"
 	var win = act.getWindow() if act != null else null
+	if win != null:
+		corner_dbg = "no view"
 	var dv = win.getDecorView() if win != null else null
+	if dv != null:
+		corner_dbg = "no insets"
 	var ins = dv.getRootWindowInsets() if dv != null else null
 	if ins != null:
+		corner_dbg = "no corners"
 		for pos in [0, 1, 2, 3]:   # RoundedCorner.POSITION_TOP_LEFT .. BOTTOM_LEFT
 			var rc = ins.getRoundedCorner(pos)
 			if rc != null:
-				best = maxi(best, int(rc.getRadius()))
+				var rad = rc.getRadius()
+				if rad != null and int(rad) > best:
+					best = int(rad)
+					corner_dbg = "ok"
 	DirAccess.remove_absolute(probe)
 	return best
 
@@ -1276,25 +1347,24 @@ func _detect_corner() -> void:
 	_apply_corners()
 
 
-const SETTINGS_FILE := "user://settings.cfg"
+var settings_path := "user://settings.cfg"
+var corner_auto_btn: Button
 
 
 func _load_settings() -> void:
-	if no_save and not _args.has("savetest"):
+	if no_save and not _args.has("settingstest"):
 		return
 	var cf := ConfigFile.new()
-	if cf.load(SETTINGS_FILE) == OK:
+	if cf.load(settings_path) == OK:
 		corner_manual = float(cf.get_value("ui", "corner", -1.0))
 
 
 func _save_settings() -> void:
-	if no_save:
+	if no_save and not _args.has("settingstest"):
 		return
-	if corner_src == "manual" and not _args.has("corner"):
-		corner_manual = corner_r
 	var cf := ConfigFile.new()
 	cf.set_value("ui", "corner", corner_manual)
-	cf.save(SETTINGS_FILE)
+	cf.save(settings_path)
 
 
 ## Screenshot aid (--corner=N): blacks out what lies outside the phone's corners.
@@ -1357,7 +1427,7 @@ func _build_ui() -> void:
 	goal.position = Vector2(EDGE, EDGE)
 	goal.custom_minimum_size = Vector2(150, 0)
 	goal.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	goal.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.74), ["tl"], 16.0, goal))
+	goal.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.74), ["tl"], 16.0, goal, func(m: float): goal.position = Vector2(m, m)))
 	ui.add_child(goal)
 	goal_card = goal
 	goal_box = VBoxContainer.new()
@@ -1374,7 +1444,10 @@ func _build_ui() -> void:
 	pill.offset_right = -EDGE
 	pill.offset_top = EDGE
 	pill.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	pill.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.74), ["tr"], 22.0, pill))
+	pill.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.74), ["tr"], 22.0, pill, func(m: float):
+		pill.offset_right = -m
+		pill.offset_left = -m - 60.0   # it grows leftwards to fit its icons
+		pill.offset_top = m))
 	ui.add_child(pill)
 	var tr := HBoxContainer.new()
 	tr.add_theme_constant_override("separation", 4)
@@ -1455,6 +1528,7 @@ func _build_ui() -> void:
 	corner_slider.value_changed.connect(func(v: float):
 		if _corner_ui_lock:
 			return
+		corner_manual = v
 		corner_r = v
 		corner_src = "manual"
 		_save_settings()
@@ -1469,6 +1543,7 @@ func _build_ui() -> void:
 		auto_btn.add_theme_color_override(k, Color("#2f6f6a"))
 	for st in ["normal", "hover", "pressed"]:
 		auto_btn.add_theme_stylebox_override(st, _soft(Color("#e8f4f1"), 10, 2))
+	corner_auto_btn = auto_btn
 	auto_btn.pressed.connect(func():
 		corner_manual = -1.0
 		_save_settings()
@@ -1920,6 +1995,7 @@ var _confirm_new := 0.0
 
 
 func _toggle_menu() -> void:
+	_deselect()
 	menu_panel.visible = not menu_panel.visible
 	_confirm_new = 0.0
 	new_btn.text = "Start a new island"
@@ -1959,6 +2035,7 @@ func _on_dock(cat: String) -> void:
 
 
 func _open_drawer(cat: String) -> void:
+	_deselect()
 	drawer_open = cat
 	for k in dock_buttons:
 		dock_buttons[k].set_pressed_no_signal(k == cat)
@@ -1970,12 +2047,12 @@ func _open_drawer(cat: String) -> void:
 	drawer.visible = true
 	if drawer_tween and drawer_tween.is_valid():
 		drawer_tween.kill()
-	drawer.offset_top = -DRAWER_TOP + 22.0
-	drawer.offset_bottom = -(BAR_TOP + 8) + 22.0
+	drawer.offset_top = -drawer_top() + 22.0
+	drawer.offset_bottom = -(bar_top + 8) + 22.0
 	view_slider_box.visible = false   # the slider would sit behind the drawer
 	drawer_tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	drawer_tween.tween_property(drawer, "offset_top", -DRAWER_TOP, 0.28)
-	drawer_tween.tween_property(drawer, "offset_bottom", -(BAR_TOP + 8), 0.28)
+	drawer_tween.tween_property(drawer, "offset_top", -drawer_top(), 0.28)
+	drawer_tween.tween_property(drawer, "offset_bottom", -(bar_top + 8), 0.28)
 	drawer_tween.tween_property(drawer, "modulate:a", 1.0, 0.18)
 
 
@@ -1986,8 +2063,8 @@ func _close_drawer() -> void:
 	if drawer_tween and drawer_tween.is_valid():
 		drawer_tween.kill()
 	drawer_tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	drawer_tween.tween_property(drawer, "offset_top", -DRAWER_TOP + 22.0, 0.16)
-	drawer_tween.tween_property(drawer, "offset_bottom", -(BAR_TOP + 8) + 22.0, 0.16)
+	drawer_tween.tween_property(drawer, "offset_top", -drawer_top() + 22.0, 0.16)
+	drawer_tween.tween_property(drawer, "offset_bottom", -(bar_top + 8) + 22.0, 0.16)
 	drawer_tween.tween_property(drawer, "modulate:a", 0.0, 0.16)
 	drawer_tween.chain().tween_callback(func():
 		drawer.visible = false
@@ -2837,7 +2914,7 @@ func _update_bubble() -> void:
 	var bs := bubble.size
 	var pos := sp - Vector2(bs.x * 0.5, bs.y + 14.0)
 	pos.x = clampf(pos.x, EDGE, vs.x - EDGE - bs.x)
-	pos.y = clampf(pos.y, EDGE + 74.0, vs.y - BAR_TOP - bs.y - 24.0)
+	pos.y = clampf(pos.y, top_panels_bottom() + 6.0, vs.y - bar_top - bs.y - 24.0)
 	bubble.position = pos
 	bubble_tail.position = Vector2(clampf(sp.x - 9.0, pos.x + 14.0, pos.x + bs.x - 32.0), pos.y + bs.y - 1.0)
 
@@ -2902,6 +2979,7 @@ func _swipe_to(p: Vector2) -> void:
 
 func _end_swipe() -> void:
 	swiping = false
+	_axe_down = false   # the same finger can't start a new swipe until it lifts
 	swipe_cursor.visible = false
 	if _swipe_count > 1:
 		_toast("Chopped %d!  %s" % [_swipe_count, _yield_text(_swipe_gain)])
@@ -3975,6 +4053,29 @@ func _nature_test() -> void:
 		res["swipe_chops_three"] = left == 0 and int(inv.get("wood", 0)) == w2 + 12 and not swiping
 		if left > 0:
 			print("swipe left=", left, " wood+", int(inv.get("wood", 0)) - w2, " swiping=", swiping)
+	# a second finger mid-swipe stops it: nothing more falls
+	var r2 := _clear_spot(3.2)
+	if r2.x > 0:
+		var rt2: Vector3 = cam.global_transform.basis.x
+		var side2 := Vector2(rt2.x, rt2.z).normalized()
+		var duo := [_add_nature("tree", r2 - side2 * 0.9, 1, trng), _add_nature("tree", r2 + side2 * 0.9, 1, trng)]
+		target = Vector3(r2.x, pad_y, r2.y)
+		for i in range(30):
+			await get_tree().process_frame
+		_select("nature", duo[0], Vector3(duo[0]["pos"].x, duo[0]["y"] + 1.05, duo[0]["pos"].y))
+		for i in range(3):
+			await get_tree().process_frame
+		var sp0 := axe_btn.global_position + axe_btn.size * 0.5
+		var away := sp0 + Vector2(0, 80)
+		await _touch_ev(0, sp0, true)
+		await _drag_ev([[0, sp0, away]])
+		var was_swiping := swiping
+		await _touch_ev(1, Vector2(40, 300), true)
+		var p2s := cam.unproject_position(Vector3(duo[1]["pos"].x, duo[1]["y"] + 0.9, duo[1]["pos"].y))
+		await _drag_ev([[0, away, p2s]])
+		await _touch_ev(1, Vector2(40, 300), false)
+		await _touch_ev(0, p2s, false)
+		res["second_finger_stops_swipe"] = was_swiping and not swiping and placed.has(duo[1])
 	# a selected tree chopped some other way closes its bubble
 	var lsp := _clear_spot(1.6)
 	var lone := _add_nature("tree", lsp, 0, trng)
@@ -4063,6 +4164,27 @@ func _nature_test() -> void:
 	for k in res:
 		ok = ok and res[k]
 	print("NATURETEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+## Corner fit: the slider saves the player's value; Auto really goes back to automatic.
+func _settings_test() -> void:
+	for i in range(5):
+		await get_tree().process_frame
+	var res := {}
+	corner_slider.value = 41.0
+	var cf := ConfigFile.new()
+	cf.load(settings_path)
+	res["slider_saves"] = absf(float(cf.get_value("ui", "corner", -9.0)) - 41.0) < 0.01 and corner_src == "manual"
+	res["panels_follow"] = goal_card.get_theme_stylebox("panel").corner_radius_top_left == int(round(clampf(41.0 - EDGE, 16.0, goal_card.size.y * 0.5)))
+	corner_auto_btn.pressed.emit()
+	var cf2 := ConfigFile.new()
+	cf2.load(settings_path)
+	res["auto_resets"] = float(cf2.get_value("ui", "corner", -9.0)) < 0.0 and corner_src != "manual"
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("SETTINGSTEST ", res, " ", "PASS" if ok else "FAIL")
 	get_tree().quit()
 
 
