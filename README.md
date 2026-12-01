@@ -9,7 +9,22 @@ more so at high tide. The tide only ever helps, it never floods your builds.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.19 (portrait)
+## Current build: v0.20 (portrait)
+
+**See your island.**
+- **Zoom out further** (half as far again as before) to see more of the island.
+- **Ore pins:** zoomed out, every free ore node gets a pin in its colour (ironsand purple, copper
+  orange, clay red-brown, stone grey); rich nodes have a white centre.
+- **Where does it come from?** Tap an item on the goal card (say Iron ingot) and the nodes it
+  starts from get pulsing pins for a while, at any zoom, with how many are free and which way the
+  nearest is. Wood and fiber say where they come from instead. Tapping the card's heading still
+  folds it.
+- **Stuck machines show:** a small dot floats over any machine that's waiting (amber), full
+  (orange) or off (grey), so you can spot the one holding things up.
+- **Production in the Stores:** under your items, "Making now" lists what's being made and shipped
+  to the lighthouse per minute, over the last two minutes.
+
+## v0.19
 
 **Belts that branch, re-routing, and undo.**
 - **Split a belt:** with the Conveyor tool, start your drag on the middle of a belt. A see-through

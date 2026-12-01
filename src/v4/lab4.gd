@@ -111,7 +111,7 @@ func _ready() -> void:
 	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "paneltest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
 		if _args.has(f):
 			starter = true
-	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest") or _args.has("junctiontest") or _args.has("undotest")
+	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest") or _args.has("junctiontest") or _args.has("undotest") or _args.has("overviewtest")
 	if _args.has("newislandtest"):
 		no_save = false
 		save_path = "user://test_island2.json"
@@ -188,6 +188,7 @@ func _ready() -> void:
 	machine_ui.setup(self)
 	_build_place_arrow()
 	_build_undo_button()
+	_build_island_overlay()
 	_build_bubble()
 	_build_info_sheet()
 	_set_progress(0.95, "Warming up")
@@ -333,6 +334,8 @@ func _ready() -> void:
 		_junction_test()
 	if _args.has("undotest"):
 		_undo_test()
+	if _args.has("overviewtest"):
+		_overview_test()
 	if _args.has("powershot"):
 		_power_shot()
 	if _args.has("econtest"):
@@ -1006,6 +1009,7 @@ func _process(dt: float) -> void:
 	_update_life(dt)
 	_update_puffs(dt)
 	_update_place_arrow(dt)
+	_update_overview(dt)
 	if unlock_card != null:
 		_unlock_t -= dt
 		if _unlock_t <= 0.0:
@@ -1068,7 +1072,7 @@ func _update_camera(dt: float) -> void:
 		pan_vel *= exp(-dt * 4.0)
 	target.x = clampf(target.x, 0.0, float(N))
 	target.z = clampf(target.z, 0.0, float(N))
-	dist = clampf(dist, 6.0, 60.0)
+	dist = clampf(dist, 6.0, MAX_DIST)
 	var k := 1.0 - exp(-dt * 9.0)
 	cur_target = cur_target.lerp(target, k)
 	cur_yaw = lerp_angle(cur_yaw, yaw, k)
@@ -2289,10 +2293,18 @@ func _goal_input(ev: InputEvent) -> void:
 		if ev.pressed:
 			_goal_down = ev.position
 		elif ev.position.distance_to(_goal_down) < 12.0:
-			goal_collapsed = not goal_collapsed
+			# a tap on an item's row marks where it comes from; anywhere else folds the card
+			var row_item := ""
+			for r in _goal_rows:
+				if is_instance_valid(r[0]) and (r[0] as Control).get_global_rect().grow(3.0).has_point(goal_card.get_global_transform() * ev.position):
+					row_item = r[1]
 			_tick()
-			_save_settings()
-			_refresh_goal()
+			if row_item != "":
+				show_item_source(row_item)
+			else:
+				goal_collapsed = not goal_collapsed
+				_save_settings()
+				_refresh_goal()
 		goal_card.accept_event()
 
 
@@ -2323,6 +2335,7 @@ func _refresh_goal() -> void:
 	for c in goal_box.get_children():
 		goal_box.remove_child(c)
 		c.queue_free()
+	_goal_rows.clear()
 	if goal_collapsed and goal_i < GOALS.size():
 		var gc: Dictionary = GOALS[goal_i]
 		var top := HBoxContainer.new()
@@ -2377,6 +2390,7 @@ func _refresh_goal() -> void:
 				cnt.add_theme_color_override("font_color", TEAL)
 			hb.add_child(cnt)
 			goal_box.add_child(hb)
+			_goal_rows.append([hb, it])
 			var bar := Control.new()
 			bar.custom_minimum_size = Vector2(0, 5)
 			bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2450,11 +2464,17 @@ func _build_stores() -> void:
 	stores_scroll = ScrollContainer.new()
 	stores_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	sv.add_child(stores_scroll)
+	var sc_box := VBoxContainer.new()
+	sc_box.add_theme_constant_override("separation", 10)
+	stores_scroll.add_child(sc_box)
 	stores_grid = GridContainer.new()
 	stores_grid.columns = 4
 	stores_grid.add_theme_constant_override("h_separation", 6)
 	stores_grid.add_theme_constant_override("v_separation", 6)
-	stores_scroll.add_child(stores_grid)
+	sc_box.add_child(stores_grid)
+	stores_prod = VBoxContainer.new()
+	stores_prod.add_theme_constant_override("separation", 4)
+	sc_box.add_child(stores_prod)
 
 
 func _toggle_stores() -> void:
@@ -2530,11 +2550,197 @@ func _refresh_stores() -> void:
 			stores_grid.add_child(tile)
 			_store_tiles[it] = [tile, cl, ic2]
 		(_store_tiles[it][1] as Label).text = str(n2)
+	_fill_production()
 	# fit between the top panels and the bottom bar (scrolls when it can't)
 	var vs := get_viewport().get_visible_rect().size
 	var room := vs.y - (top_panels_bottom() + 8.0) - bar_top - 16.0 - 60.0
-	var want := stores_grid.get_combined_minimum_size()
+	var want := (stores_grid.get_parent() as Control).get_combined_minimum_size()
 	stores_scroll.custom_minimum_size = Vector2(want.x, clampf(want.y, 80.0, maxf(80.0, room)))
+
+
+# ---------------------------------------------------------------------------
+# Seeing the island: zoomed out, pins mark the free ore nodes; tap an item on the
+# goal card to mark where it comes from; dots over machines that are stuck.
+# ---------------------------------------------------------------------------
+const MAX_DIST := 90.0
+const PIN_DIST := 34.0       # zoomed out past this, every free node gets a pin
+const PIN_COLS := {"ironsand": Color("#8f86c8"), "copper": Color("#e8955c"), "clay": Color("#d08a64"), "stone": Color("#b8b2a4")}
+## Which node an item's chain starts from.
+const ITEM_NODE := {"ironsand": "ironsand", "iron_ingot": "ironsand", "iron_plate": "ironsand", "iron_rod": "ironsand",
+	"copper_ore": "copper", "copper_ingot": "copper", "wire": "copper", "clay": "clay", "brick": "clay", "stone": "stone"}
+var island_overlay: Control
+var _pin_type := ""          # a node type marked from the goal card, for a while
+var _pin_t := 0.0
+var pins_drawn := 0          # tests: what the overlay drew last frame
+var dots_drawn := 0
+var _goal_rows := []         # [row Control, item] on the goal card
+var stores_prod: VBoxContainer
+var _prod_hist := []         # [factory clock, produced, delivered] every few seconds
+var _prod_t := 0.0
+
+
+func _build_island_overlay() -> void:
+	island_overlay = Control.new()
+	island_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	island_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	island_overlay.draw.connect(_draw_island_overlay)
+	ui.add_child(island_overlay)
+	ui.move_child(island_overlay, 0)   # under every panel
+
+
+func _update_overview(dt: float) -> void:
+	if _pin_t > 0.0:
+		_pin_t -= dt
+		if _pin_t <= 0.0:
+			_pin_type = ""
+	_prod_t -= dt
+	if _prod_t <= 0.0:
+		_prod_t = 5.0
+		sample_production()
+	if island_overlay:
+		island_overlay.queue_redraw()
+
+
+func _draw_island_overlay() -> void:
+	pins_drawn = 0
+	dots_drawn = 0
+	var vs := get_viewport().get_visible_rect().size
+	var all := cur_dist > PIN_DIST
+	if all or _pin_type != "":
+		var pulse := 0.5 + 0.5 * sin(t * 5.0)
+		for nd in nodes:
+			var marked: bool = _pin_type != "" and nd["type"] == _pin_type
+			if not (all or marked) or _node_drilled(nd):
+				continue
+			var p3 := Vector3(nd["pos"].x, gy(nd["pos"].x, nd["pos"].y) + 0.3, nd["pos"].y)
+			if cam.is_position_behind(p3):
+				continue
+			var sp := cam.unproject_position(p3)
+			if sp.x < -20 or sp.y < -20 or sp.x > vs.x + 20 or sp.y > vs.y + 20:
+				continue
+			var col: Color = PIN_COLS.get(nd["type"], Color.WHITE)
+			var r := 7.5 if nd["rich"] else 5.5
+			var tip := sp
+			var head := sp - Vector2(0, r + 9.0)
+			if marked:
+				island_overlay.draw_arc(head, r + 6.0 + 4.0 * pulse, 0.0, TAU, 28, Color(col, 0.75 - 0.4 * pulse), 2.5, true)
+			island_overlay.draw_colored_polygon(PackedVector2Array([tip, head + Vector2(-r * 0.6, r * 0.5), head + Vector2(r * 0.6, r * 0.5)]), Color(1, 1, 1, 0.95))
+			island_overlay.draw_circle(head, r + 2.0, Color(1, 1, 1, 0.95))
+			island_overlay.draw_circle(head, r, col)
+			if nd["rich"]:
+				island_overlay.draw_circle(head, r * 0.38, Color(1, 1, 1, 0.9))
+			pins_drawn += 1
+	# machines that aren't working: a small coloured dot above them
+	for e in placed:
+		if not factory.is_machine(e):
+			continue
+		var st: String = factory.state_of(e)
+		if not (st in ["waiting", "full", "off"]):
+			continue
+		var f: Array = PL.FOOT[e["key"]]
+		var q3 := Vector3(e["pos"].x, e["y"] + 1.0 + maxf(f[0].x, f[0].y) * 0.55, e["pos"].y)
+		if cam.is_position_behind(q3):
+			continue
+		var q := cam.unproject_position(q3)
+		if q.x < 0 or q.y < 0 or q.x > vs.x or q.y > vs.y:
+			continue
+		var rr := clampf(70.0 / maxf(cur_dist, 1.0), 3.0, 6.0)
+		island_overlay.draw_circle(q, rr + 1.8, Color(1, 1, 1, 0.95))
+		island_overlay.draw_circle(q, rr, STATE_COLS.get(st, Color("#b8c0c0")))
+		dots_drawn += 1
+
+
+## Tap an item on the goal card: mark the nodes it comes from (or say where it does).
+func show_item_source(item: String) -> void:
+	var tp: String = ITEM_NODE.get(item, "")
+	if tp == "":
+		match item:
+			"wood", "plank":
+				_toast("Wood comes from trees: chop them, or let a Woodcutter's Hut gather it")
+			"fiber":
+				_toast("Fiber comes from flower bushes")
+			_:
+				_toast(ITEMS[item][0] + " is made in your machines")
+		return
+	_pin_type = tp
+	_pin_t = 10.0
+	var free := 0
+	var best = null
+	var here := Vector2(cur_target.x, cur_target.z)
+	for nd in nodes:
+		if nd["type"] == tp and not _node_drilled(nd):
+			free += 1
+			if best == null or here.distance_to(nd["pos"]) < here.distance_to(best["pos"]):
+				best = nd
+	var nm: String = IL.NODE_NAMES[tp]
+	if free == 0:
+		_toast("Every %s node is drilled already" % nm.to_lower())
+		return
+	var where := ""
+	if best != null and not placer.on_screen(best["pos"]):
+		var b: Basis = cam.global_transform.basis
+		var rel: Vector2 = (best["pos"] as Vector2) - here
+		var x := rel.dot(Vector2(b.x.x, b.x.z).normalized())
+		var y := rel.dot(Vector2(-b.z.x, -b.z.z).normalized())
+		where = ". The nearest is off to the " + (("right" if x > 0 else "left") if absf(x) > absf(y) else ("top" if y > 0 else "bottom"))
+	_toast("%s nodes are marked (%d free)%s" % [nm, free, where])
+
+
+func sample_production() -> void:
+	_prod_hist.append([factory.clock, factory.produced.duplicate(), factory.delivered.duplicate()])
+	while _prod_hist.size() > 25:
+		_prod_hist.pop_front()
+
+
+## Per item over the last two minutes or so: [made a minute, shipped a minute].
+func production_rates() -> Dictionary:
+	var out := {}
+	if _prod_hist.size() < 2:
+		return out
+	var a: Array = _prod_hist[0]
+	var b: Array = _prod_hist[_prod_hist.size() - 1]
+	var span: float = float(b[0]) - float(a[0])
+	if span < 4.0:
+		return out
+	for it in ITEMS:
+		var made := (int(b[1].get(it, 0)) - int(a[1].get(it, 0))) / span * 60.0
+		var ship := (int(b[2].get(it, 0)) - int(a[2].get(it, 0))) / span * 60.0
+		if made > 0.05 or ship > 0.05:
+			out[it] = [made, ship]
+	return out
+
+
+func _fill_production() -> void:
+	if stores_prod == null:
+		return
+	for c in stores_prod.get_children():
+		stores_prod.remove_child(c)
+		c.queue_free()
+	stores_prod.add_child(_t("caption", "MAKING NOW (PER MINUTE)"))
+	var rates := production_rates()
+	if rates.is_empty():
+		stores_prod.add_child(_t("small", "Nothing's being made yet" if _prod_hist.size() >= 2 else "Counting..."))
+		return
+	for it in rates:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(_item_icon(it, 16))
+		var nm := _t("body", ITEMS[it][0])
+		nm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(nm)
+		var r: Array = rates[it]
+		var txt := ""
+		if r[0] > 0.05:
+			txt = "%s made" % _per_min(r[0])
+		if r[1] > 0.05:
+			txt += (", " if txt != "" else "") + "%s shipped" % _per_min(r[1])
+		row.add_child(_t("strong", txt))
+		stores_prod.add_child(row)
+
+
+func _per_min(v: float) -> String:
+	return ("%d" % int(roundf(v))) if absf(v - roundf(v)) < 0.05 or v >= 10.0 else ("%.1f" % v)
 
 
 ## Little drawn icons for stored items.
@@ -6988,6 +7194,92 @@ func _panel_test() -> void:
 	for k in res:
 		ok = ok and res[k]
 	print("PANELTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+## v0.20: zoom out further, pins on free nodes when zoomed out, a goal item's
+## row marks its nodes, dots over stuck machines, production in the Stores.
+func _overview_test() -> void:
+	for i in range(8):
+		await get_tree().process_frame
+	var res := {}
+	var hub = _first("hub")
+	# zoomed in: no pins
+	dist = 16.0
+	for i in range(40):
+		await get_tree().process_frame
+	res["no_pins_close"] = pins_drawn == 0
+	# zoom right out: further than before, and the free nodes get pins
+	dist = 200.0
+	for i in range(80):
+		await get_tree().process_frame
+	res["zooms_further"] = cur_dist > 80.0 and dist <= MAX_DIST
+	res["pins_far"] = pins_drawn >= 3
+	await _snap("overview_far")
+	# back in; tap the Iron ingot row on the goal card: ironsand nodes are marked, the card stays open
+	dist = 16.0
+	for i in range(60):
+		await get_tree().process_frame
+	var row: Control = null
+	for r in _goal_rows:
+		if r[1] == "iron_ingot":
+			row = r[0]
+	var folded0 := goal_collapsed
+	if row != null:
+		var c := row.get_global_rect().get_center()
+		await _touch_ev(0, c, true)
+		await _touch_ev(0, c, false)
+	res["row_marks_nodes"] = row != null and _pin_type == "ironsand" and goal_collapsed == folded0 and toast.text.contains("marked")
+	# tapping the card elsewhere still folds it
+	var hc: Vector2 = goal_card.get_global_rect().position + Vector2(goal_card.size.x * 0.5, 12.0)
+	await _touch_ev(0, hc, true)
+	await _touch_ev(0, hc, false)
+	res["card_still_folds"] = goal_collapsed != folded0
+	goal_collapsed = folded0
+	_refresh_goal()
+	# wood has no node: it says where it comes from instead
+	show_item_source("wood")
+	res["wood_explained"] = toast.text.contains("trees")
+	# a kiln with nothing coming in gets a waiting dot
+	factory.free_build = true
+	var kp: Vector2 = (hub["pos"] as Vector2) + Vector2(5.0, 6.0)
+	var kl := _build_placed("smelter", kp, 0.0, gy(kp.x, kp.y), false)
+	target = Vector3(kp.x, pad_y, kp.y)
+	cur_target = target
+	_pin_type = ""
+	for i in range(40):
+		await get_tree().process_frame
+	res["stuck_dot"] = factory.state_of(kl) == "waiting" and dots_drawn >= 1
+	await _snap("overview_dot")
+	# production: a drill into the lighthouse makes and ships about 24 a minute
+	var dp: Vector2 = (hub["pos"] as Vector2) + Vector2(-1.5, 6.0)
+	var dr := _build_placed("miner", dp, 0.0, gy(dp.x, dp.y), false, {"product": "ironsand"})
+	var hin := -1
+	for i in range(ports_of(hub).size()):
+		if not port_taken(hub, i):
+			hin = i
+	_link_belt(dr, 0, hub, hin)
+	_prod_hist.clear()
+	for k in range(30):
+		for i in range(50):
+			factory.step(0.1)
+		sample_production()
+	var rates := production_rates()
+	res["rates_made"] = rates.has("ironsand") and absf(float(rates["ironsand"][0]) - 24.0) < 3.0
+	res["rates_shipped"] = rates.has("ironsand") and absf(float(rates["ironsand"][1]) - 24.0) < 3.0
+	_toggle_stores()
+	await get_tree().process_frame
+	var shown := false
+	for l in stores_prod.find_children("*", "Label", true, false):
+		if (l as Label).text.contains("made") and (l as Label).text.contains("shipped"):
+			shown = true
+	res["stores_show_rates"] = shown
+	await _snap("overview_stores")
+	_toggle_stores()
+	var ok := true
+	for kk in res:
+		ok = ok and res[kk]
+	print("OVERVIEWTEST ", res, " ", "PASS" if ok else "FAIL")
 	get_tree().quit()
 
 
