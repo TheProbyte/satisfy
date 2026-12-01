@@ -33,6 +33,10 @@ const ITEMS := {
 	"iron_plate": ["Iron plate", Color("#aeb7c6")],
 	"iron_rod": ["Iron rod", Color("#8f98a8")],
 	"wire": ["Copper wire", Color("#e3a15f")],
+	"frame": ["Frame", Color("#9aa7b8")],
+	"motor": ["Motor", Color("#5f8fa8")],
+	"steel": ["Steel", Color("#7d879c")],
+	"glass": ["Glass", Color("#8fd3dc")],
 }
 
 ## What each node gives a drill.
@@ -58,8 +62,21 @@ const RECIPES := {
 	"sawmill": [
 		{"in": {"wood": 1}, "out": {"plank": 2}, "time": 3.0},
 	],
+	# two inputs: belt one into each side
+	"assembler": [
+		{"in": {"iron_plate": 2, "iron_rod": 2}, "out": {"frame": 1}, "time": 4.0},
+		{"in": {"frame": 1, "wire": 4}, "out": {"motor": 1}, "time": 6.0},
+	],
+	# runs on power alone (see POWER_ONLY)
+	"foundry": [
+		{"in": {"iron_ingot": 2, "stone": 1}, "out": {"steel": 1}, "time": 4.0},
+		{"in": {"stone": 3}, "out": {"glass": 1}, "time": 4.0},
+	],
 }
-const MACHINES := ["miner", "woodcutter", "smelter", "constructor", "sawmill"]
+## Machines that only run when a drive shaft brings them power (at full power,
+## base speed; no power, they wait).
+const POWER_ONLY := ["foundry"]
+const MACHINES := ["miner", "woodcutter", "smelter", "constructor", "sawmill", "assembler", "foundry"]
 
 ## Building costs (paid from the stores, refunded in full when taken down).
 const COSTS := {
@@ -74,6 +91,9 @@ const COSTS := {
 	"laundry": {"wood": 1, "fiber": 2},
 	"tidemill": {"plank": 16, "brick": 10, "iron_plate": 6},
 	"gearbox": {"iron_plate": 2, "plank": 1},
+	"assembler": {"iron_plate": 8, "brick": 6, "plank": 6},
+	"foundry": {"brick": 16, "iron_plate": 6, "stone": 10},
+	"flag": {"plank": 2, "fiber": 3},
 	"splitter": {"wood": 2, "stone": 1},
 	"merger": {"wood": 2, "stone": 1},
 }
@@ -89,7 +109,7 @@ const SHAFT_TILES_PER_PLANK := 2.0
 ## and a network that's short slows everything on it evenly (never below base).
 const MILL_MAX := 8.0
 const MILL_MIN_SHARE := 0.4       # at low water a mill still gives 40%
-const DRAW := {"miner": 1.0, "woodcutter": 1.0, "smelter": 2.0, "constructor": 2.0, "sawmill": 2.0}
+const DRAW := {"miner": 1.0, "woodcutter": 1.0, "smelter": 2.0, "constructor": 2.0, "sawmill": 2.0, "assembler": 2.0, "foundry": 3.0}
 const BELT_TILES_PER_WOOD := 2.0
 ## What a fresh island's supply crate holds.
 const START_STORES := {"wood": 12, "stone": 8}
@@ -193,7 +213,7 @@ func is_machine(e: Dictionary) -> bool:
 func state(e: Dictionary) -> Dictionary:
 	if not e.has("m"):
 		e["m"] = {"in": {}, "out": [], "prog": 0.0, "busy": null, "tick": 0.0, "status": "", "working": false,
-			"set": e.get("set", "plates"), "made": 0}
+			"set": e.get("set", "plates"), "made": 0, "pick": e.get("pick", "")}
 	return e["m"]
 
 
@@ -229,6 +249,9 @@ func _recipes_for(e: Dictionary) -> Array:
 			continue
 		if r.has("set") and r["set"] != m["set"]:
 			continue
+		# a recipe picked on the machine: only that one (Auto: whatever comes in)
+		if str(m.get("pick", "")) != "" and not (r["out"] as Dictionary).has(m["pick"]):
+			continue
 		out.append(r)
 	return out
 
@@ -247,6 +270,14 @@ func accepts(e: Dictionary, item: String) -> bool:
 func _tick_machine(e: Dictionary, dt0: float) -> void:
 	var m := state(e)
 	var dt := dt0 * mult_of(e)   # powered machines run faster
+	if e["key"] in POWER_ONLY:
+		var share := mult_of(e) - 1.0
+		if share < 0.02:
+			m["working"] = false
+			m["status"] = "Needs power: run a drive shaft to it from a Tide Mill"
+			m["state"] = "off"
+			return
+		dt = dt0 * share
 	m["working"] = false
 	match e["key"]:
 		"miner":
@@ -395,6 +426,23 @@ func status_of(e: Dictionary) -> String:
 	if not is_machine(e):
 		return ""
 	return state(e)["status"]
+
+
+## Pick the recipe a machine makes ("" = Auto). Saved with the machine.
+func set_pick(e: Dictionary, out_item: String) -> void:
+	var m := state(e)
+	m["pick"] = out_item
+	e["pick"] = out_item
+	dirty = true
+
+
+## The recipes the panel can offer to pick from (unlocked ones).
+func pickable(e: Dictionary) -> Array:
+	var out := []
+	for r in RECIPES.get(e["key"], []):
+		if recipe_ok(r) and not r.has("set"):
+			out.append(r)
+	return out
 
 
 func cycle_setting(e: Dictionary) -> void:

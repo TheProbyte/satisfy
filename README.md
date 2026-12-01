@@ -9,7 +9,21 @@ more so at high tide. The tide only ever helps, it never floods your builds.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.20 (portrait)
+## Current build: v0.21 (portrait)
+
+**The Assembler and the Foundry.** Shipping Lantern now unlocks two new machines and the game goes
+on with two more shipments, **Breakwater** (20 frames, 20 steel) and **Beacon** (20 motors, 30 glass,
+40 steel).
+- **Assembler** (Process drawer): two inputs side by side, so belt one item into each. Frames are 2
+  iron plates and 2 iron rods (rods finally have a use); motors are a frame and 4 copper wire.
+- **Foundry:** runs on power alone. Run a drive shaft to it from a Tide Mill; without one it waits.
+  Steel is 2 iron ingots and a stone; glass is 3 stone (drill a stone node).
+- **Pick a recipe:** the Kiln, Assembler and Foundry panels have a MAKES row: Auto (whatever comes
+  in, as before) or one recipe, so a machine only takes what that recipe needs. Saved with the
+  machine. The Press keeps its Plates / Rods switch.
+- Breakwater unlocks a **Flag** to put up (Decor).
+
+## v0.20
 
 **See your island.**
 - **Zoom out further** (half as far again as before) to see more of the island.

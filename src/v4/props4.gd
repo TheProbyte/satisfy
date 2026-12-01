@@ -856,6 +856,79 @@ static func gearbox(parent: Node3D, at: Vector3) -> Dictionary:
 	return r
 
 
+## The Assembler: a teal-roofed workshop with a little gantry crane over its bench.
+static func assembler(parent: Node3D, at: Vector3) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	plinth(k, Vector3(1, 0.06, 1), 1.9, 1.9, 0.15)
+	var ws := Vector3(0.75, 0.06, 0.8)
+	timber_walls(k, ws, Vector3(1.2, 0.66, 1.0))
+	roof(k, ws + Vector3(0, 0.66, 0), 1.2, 1.0, 0.46, ROOF_TEAL)
+	door(k, ws + Vector3(0.0, 0.0, 0.51), 0.34, 0.46, Vector3(0, 0, 1), Color("#4f8f8a"))
+	window(k, ws + Vector3(-0.4, 0.46, 0.51), 0.18, 0.16, Vector3(0, 0, 1), true, true)
+	r["lights"].append({"pos": at + ws + Vector3(0, 0.3, 0.8), "col": Color("#ffc070"), "size": 1.2})
+	# gantry over the bench
+	for gx in [1.35, 1.85]:
+		k.box(Vector3(gx, 0.06, 1.55), Vector3(0.07, 0.95, 0.07), IRON, METAL, 0.015)
+	k.box(Vector3(1.6, 1.0, 1.55), Vector3(0.62, 0.07, 0.09), IRON, METAL, 0.015)
+	k.box(Vector3(1.6, 0.06, 1.55), Vector3(0.5, 0.3, 0.36), WOOD_D, PLANKS, 0.03)
+	k.box(Vector3(1.6, 0.36, 1.55), Vector3(0.3, 0.06, 0.24), Color("#aeb7c6"), METAL, 0.01)
+	k.commit(n)
+	# the hook bobs up and down
+	var hook := Node3D.new()
+	hook.position = Vector3(1.6, 0.98, 1.55)
+	n.add_child(hook)
+	var hk := _kit(-0.3)
+	hk.rod(Vector3(0, -0.32, 0), Vector3(0, 0, 0), 0.012, Color("#3d4450"), METAL, 6)
+	hk.box(Vector3(0, -0.4, 0), Vector3(0.09, 0.08, 0.09), BRASS, BRASSY, 0.015)
+	hk.commit(hook)
+	r["anim"].append({"kind": "piston", "node": hook, "base": hook.position, "amp": 0.08, "speed": 2.2})
+	return r
+
+
+## The Foundry: a brick furnace with a tall chimney and a glowing mouth.
+static func foundry(parent: Node3D, at: Vector3) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	plinth(k, Vector3(1, 0.06, 1), 1.9, 1.9, 0.15)
+	var brick := Color("#c2603f")
+	k.box(Vector3(0.8, 0.06, 0.95), Vector3(1.2, 0.8, 1.1), brick, STONEY, 0.05)
+	k.box(Vector3(0.8, 0.86, 0.95), Vector3(1.3, 0.1, 1.2), STONE_D, STONEY, 0.03)
+	k.cyl(Vector3(0.55, 0.96, 0.7), 0.17, 0.95, brick.darkened(0.08), STONEY, 0.14, 0.02, 14)
+	k.cyl(Vector3(0.55, 1.9, 0.7), 0.19, 0.08, STONE_D, STONEY, -1.0, 0.02, 14)
+	# the glowing mouth and a crucible
+	k.box(Vector3(0.8, 0.18, 1.5), Vector3(0.44, 0.34, 0.05), Color("#ff9a3c"), PLAIN, 0.02)
+	k.box(Vector3(0.8, 0.14, 1.53), Vector3(0.56, 0.06, 0.08), STONE_D, STONEY, 0.01)
+	k.cyl(Vector3(1.6, 0.06, 1.5), 0.17, 0.26, IRON, METAL, 0.2, 0.03, 14)
+	k.cyl(Vector3(1.6, 0.3, 1.5), 0.13, 0.02, Color("#ffb347"), PLAIN, -1.0, 0.0, 14)
+	k.commit(n)
+	r["lights"].append({"pos": at + Vector3(0.8, 0.4, 1.7), "col": Color("#ff8a3a"), "size": 1.6})
+	r["smoke"].append(at + Vector3(0.55, 2.0, 0.7))
+	return r
+
+
+## A little flag on a pole, for decorating.
+static func flag(parent: Node3D, at: Vector3) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	k.cyl(Vector3(0.5, 0.0, 0.5), 0.07, 0.06, STONE_D, STONEY, -1.0, 0.01, 10)
+	k.cyl(Vector3(0.5, 0.0, 0.5), 0.022, 1.25, WOOD_D, PLAIN, -1.0, 0.0, 8)
+	k.ball(Vector3(0.5, 1.27, 0.5), 0.035, BRASS, BRASSY)
+	k.commit(n)
+	var fl := Node3D.new()
+	fl.position = Vector3(0.5, 1.1, 0.5)
+	n.add_child(fl)
+	var fk := _kit(-0.2)
+	fk.box(Vector3(0.2, -0.11, 0), Vector3(0.4, 0.22, 0.015), TEAL, PLAIN, 0.005)
+	fk.box(Vector3(0.2, -0.04, 0), Vector3(0.4, 0.05, 0.02), CREAM, PLAIN, 0.005)
+	fk.commit(fl)
+	r["anim"].append({"kind": "flap", "node": fl, "amp": 0.3, "speed": 2.0})
+	return r
+
+
 ## A belt junction: a low stone block with a belt-coloured top and arrows
 ## (splitter: one in, out three ways; merger: in three ways, one out).
 static func junction(parent: Node3D, at: Vector3, merger: bool) -> Dictionary:
@@ -1025,6 +1098,19 @@ static func item_mesh(kind: String) -> Mesh:
 			k.cyl(Vector3(0, 0.0, 0), 0.03, 0.08, Color("#8a6446"), PLAIN, -1.0, 0.005, 10)
 		"brick":
 			k.box(Vector3.ZERO, Vector3(0.2, 0.07, 0.1), Color("#c2603f"), STONEY, 0.015)
+		"steel":
+			k.box(Vector3.ZERO, Vector3(0.22, 0.08, 0.11), Color("#7d879c"), METAL, 0.02)
+			k.box(Vector3(0, 0.08, 0), Vector3(0.17, 0.02, 0.07), Color("#a3acbd"), METAL, 0.008)
+		"glass":
+			k.box(Vector3.ZERO, Vector3(0.16, 0.12, 0.16), Color("#a8e2ea"), METAL, 0.04)
+		"frame":
+			for z in [-0.08, 0.08]:
+				k.box(Vector3(0, 0.0, z), Vector3(0.22, 0.04, 0.035), Color("#9aa7b8"), METAL, 0.008)
+			for x in [-0.09, 0.09]:
+				k.box(Vector3(x, 0.0, 0), Vector3(0.035, 0.04, 0.2), Color("#8a97a8"), METAL, 0.008)
+		"motor":
+			k.cyl(Vector3(0, 0.0, 0), 0.08, 0.13, Color("#5f8fa8"), METAL, -1.0, 0.02, 14)
+			k.cyl(Vector3(0, 0.13, 0), 0.03, 0.05, Color("#e3a15f"), METAL, -1.0, 0.005, 8)
 		"plank":
 			k.box(Vector3.ZERO, Vector3(0.26, 0.04, 0.1), Color("#d9b07a"), PLANKS, 0.01)
 			k.box(Vector3(0, 0.04, 0), Vector3(0.24, 0.035, 0.09), Color("#cfa36c"), PLANKS, 0.01)

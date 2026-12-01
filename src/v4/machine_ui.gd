@@ -26,6 +26,9 @@ var set_row: HBoxContainer
 var set_plates: Button
 var set_rods: Button
 var flow: HBoxContainer
+var pick_row: HFlowContainer
+var pick_btns := {}        # out item ("" = Auto) -> Button
+var _pick_for = null
 var arrow: Control
 var time_lbl: Label
 var hint: Label
@@ -96,6 +99,12 @@ func setup(g) -> void:
 	set_row.add_child(set_plates)
 	set_row.add_child(set_rods)
 	v.add_child(set_row)
+	# the others with more than one recipe: Auto, or pick one
+	pick_row = HFlowContainer.new()
+	pick_row.add_theme_constant_override("h_separation", 6)
+	pick_row.add_theme_constant_override("v_separation", 6)
+	pick_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(pick_row)
 	# input -> progress -> output
 	flow = _row(6)
 	flow.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -237,6 +246,7 @@ func refresh(force: bool) -> void:
 	var mach: bool = fac.is_machine(e)
 	title.text = game.NAMES.get(e["key"], e["key"].capitalize())
 	set_row.visible = e["key"] == "constructor"
+	_refresh_picks(e, force)
 	flow.visible = mach
 	take_all_btn.visible = mach
 	status_pill.visible = mach
@@ -303,6 +313,43 @@ func refresh(force: bool) -> void:
 	for it3 in m["in"]:
 		held = held or int(m["in"][it3]) > 0
 	take_all_btn.disabled = not held   # what's waiting in its slots (a running craft isn't)
+
+
+func _refresh_picks(e: Dictionary, force: bool) -> void:
+	var fac = game.factory
+	var opts: Array = fac.pickable(e) if fac.is_machine(e) and e["key"] != "constructor" else []
+	pick_row.visible = opts.size() > 1
+	if not pick_row.visible:
+		return
+	if force or _pick_for != e or pick_btns.size() != opts.size() + 1:
+		_pick_for = e
+		for c in pick_row.get_children():
+			pick_row.remove_child(c)
+			c.queue_free()
+		pick_btns.clear()
+		var lbl: Label = game._t("caption", "MAKES")
+		lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		pick_row.add_child(lbl)
+		var keys := [""]
+		for r in opts:
+			keys.append((r["out"] as Dictionary).keys()[0])
+		for k in keys:
+			var b: Button = game._menu_button("Auto" if k == "" else FX.ITEMS[k][0], game.TEAL, Color("#eef3f1"))
+			b.custom_minimum_size = Vector2(0, 30)
+			b.toggle_mode = true
+			b.add_theme_stylebox_override("pressed", game._soft(Color("#bfe6dc"), 12, 1))
+			b.add_theme_stylebox_override("hover_pressed", game._soft(Color("#bfe6dc"), 12, 1))
+			b.pressed.connect(func():
+				if entry != null:
+					game.factory.set_pick(entry, k)
+					game._toast("Makes whatever comes in" if k == "" else "Makes only " + FX.ITEMS[k][0].to_lower())
+					game._changed()
+				refresh(true))
+			pick_row.add_child(b)
+			pick_btns[k] = b
+	var cur: String = str(fac.state(e).get("pick", ""))
+	for k2 in pick_btns:
+		(pick_btns[k2] as Button).set_pressed_no_signal(k2 == cur)
 
 
 func _rate(per_min: float) -> String:

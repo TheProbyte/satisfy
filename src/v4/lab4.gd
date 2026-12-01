@@ -111,7 +111,7 @@ func _ready() -> void:
 	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "paneltest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
 		if _args.has(f):
 			starter = true
-	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest") or _args.has("junctiontest") or _args.has("undotest") or _args.has("overviewtest")
+	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest") or _args.has("junctiontest") or _args.has("undotest") or _args.has("overviewtest") or _args.has("foundrytest")
 	if _args.has("newislandtest"):
 		no_save = false
 		save_path = "user://test_island2.json"
@@ -336,6 +336,8 @@ func _ready() -> void:
 		_undo_test()
 	if _args.has("overviewtest"):
 		_overview_test()
+	if _args.has("foundrytest"):
+		_foundry_test()
 	if _args.has("powershot"):
 		_power_shot()
 	if _args.has("econtest"):
@@ -2228,8 +2230,12 @@ const GOALS := [
 		"hint": "Press Works makes plates or rods (tap it to switch); the Sawmill makes planks", "say": "copper wire and bricks"},
 	{"name": "Harbor", "ship": {"wire": 30, "brick": 20, "iron_plate": 30}, "unlocks": ["tidemill", "shaft", "gearbox"], "ores": ["copper", "clay"],
 		"hint": "Copper ingots into the Press make wire; clay into the Kiln makes bricks", "say": "the Tide Mill, drive shafts and gearboxes"},
-	{"name": "Lantern", "ship": {"iron_plate": 60, "wire": 60, "brick": 40, "plank": 40}, "unlocks": [], "ores": ["ironsand", "copper", "clay"],
-		"hint": "Put a Tide Mill on the shore and run drive shafts to your machines: powered, they work up to twice as fast", "say": "the Assembler and Foundry (next update)"},
+	{"name": "Lantern", "ship": {"iron_plate": 60, "wire": 60, "brick": 40, "plank": 40}, "unlocks": ["assembler", "foundry"], "ores": ["ironsand", "copper", "clay"],
+		"hint": "Put a Tide Mill on the shore and run drive shafts to your machines: powered, they work up to twice as fast", "say": "the Assembler and the Foundry"},
+	{"name": "Breakwater", "ship": {"frame": 20, "steel": 20}, "unlocks": ["flag"], "ores": ["ironsand", "stone"],
+		"hint": "The Assembler makes frames from plates and rods (belt one into each side). The Foundry makes steel from iron and stone, and only runs on power", "say": "flags to put up"},
+	{"name": "Beacon", "ship": {"motor": 20, "glass": 30, "steel": 40}, "unlocks": [], "ores": ["ironsand", "copper", "stone"],
+		"hint": "A motor is a frame and 4 copper wire in the Assembler; glass is stone fired in the Foundry", "say": "boat orders (next update)"},
 ]
 var goal_i := 0
 var goal_card: Control
@@ -2790,6 +2796,17 @@ func _draw_item(c: Control, item: String, s: float) -> void:
 	elif item == "plank":
 		c.draw_rect(Rect2(m - Vector2(r, r * 0.35), Vector2(r * 2.0, r * 0.7)), col)
 		c.draw_line(m + Vector2(-r * 0.8, 0), m + Vector2(r * 0.8, 0), col.darkened(0.2), maxf(1.0, r * 0.08))
+	elif item == "steel":
+		c.draw_colored_polygon(PackedVector2Array([m + Vector2(-r, r * 0.45), m + Vector2(r, r * 0.45), m + Vector2(r * 0.65, -r * 0.4), m + Vector2(-r * 0.65, -r * 0.4)]), col)
+		c.draw_line(m + Vector2(-r * 0.5, -r * 0.1), m + Vector2(r * 0.5, -r * 0.1), col.lightened(0.35), maxf(1.0, r * 0.12))
+	elif item == "glass":
+		c.draw_colored_polygon(PackedVector2Array([m + Vector2(0, -r), m + Vector2(r * 0.8, 0), m + Vector2(0, r), m + Vector2(-r * 0.8, 0)]), col)
+		c.draw_line(m + Vector2(-r * 0.2, -r * 0.5), m + Vector2(r * 0.25, -r * 0.1), Color(1, 1, 1, 0.8), maxf(1.0, r * 0.14))
+	elif item == "frame":
+		c.draw_rect(Rect2(m - Vector2(r, r) * 0.8, Vector2(r, r) * 1.6), col, false, maxf(1.5, r * 0.28))
+	elif item == "motor":
+		c.draw_circle(m, r * 0.8, col)
+		c.draw_circle(m, r * 0.35, Color("#e3a15f"))
 	elif item in ["ironsand", "copper_ore", "clay"]:
 		c.draw_circle(m + Vector2(-r * 0.3, r * 0.2), r * 0.55, col.darkened(0.1))
 		c.draw_circle(m + Vector2(r * 0.35, r * 0.25), r * 0.45, col)
@@ -2905,10 +2922,10 @@ func _icon_settings(ci: Control, c: Vector2, r: float) -> void:
 
 const CATALOG := {
 	"extract": [["miner", "Pump Drill", 5], ["woodcutter", "Woodcutter", 4], ["", "Kelp Raft", 0]],
-	"process": [["smelter", "Stone Kiln", 10], ["sawmill", "Sawmill", 8], ["constructor", "Press Works", 20]],
+	"process": [["smelter", "Stone Kiln", 10], ["sawmill", "Sawmill", 8], ["constructor", "Press Works", 20], ["assembler", "Assembler", 22], ["foundry", "Foundry", 24]],
 	"logistics": [["belt", "Conveyor", 1], ["foundation", "Foundation", 2], ["foundation2", "Big Foundation", 6], ["lamp", "Lamp Post", 2]],
 	"power": [["tidemill", "Tide Mill", 8], ["shaft", "Drive Shaft", 1], ["gearbox", "Gearbox", 2], ["", "Spring Tower", 0]],
-	"decor": [["tree", "Tree", 0], ["palm", "Palm", 0], ["bush", "Flower Bush", 0], ["rock", "Boulder", 0], ["laundry", "Washing Line", 1]],
+	"decor": [["tree", "Tree", 0], ["palm", "Palm", 0], ["bush", "Flower Bush", 0], ["rock", "Boulder", 0], ["laundry", "Washing Line", 1], ["flag", "Flag", 1]],
 }
 
 
@@ -2996,6 +3013,9 @@ func _build_prop(key: String, parent: Node3D, v: int = -1) -> Dictionary:
 		"woodcutter": return P4.woodcutter(parent, Vector3.ZERO)
 		"tidemill": return P4.tidemill(parent, Vector3.ZERO)
 		"gearbox": return P4.gearbox(parent, Vector3.ZERO)
+		"assembler": return P4.assembler(parent, Vector3.ZERO)
+		"foundry": return P4.foundry(parent, Vector3.ZERO)
+		"flag": return P4.flag(parent, Vector3.ZERO)
 		"splitter": return P4.junction(parent, Vector3.ZERO, false)
 		"merger": return P4.junction(parent, Vector3.ZERO, true)
 		"sawmill": return P4.sawmill(parent, Vector3.ZERO)
@@ -3614,6 +3634,8 @@ func _save_game() -> void:
 			pe["paid"] = e["paid"]
 		if e["key"] == "constructor":
 			pe["set"] = factory.state(e)["set"]
+		if e.has("m") and str(e["m"].get("pick", "")) != "":
+			pe["pick"] = e["m"]["pick"]
 		if e.has("m"):
 			# what the machine is holding (a craft in progress counts as its inputs)
 			var held := {}
@@ -3691,6 +3713,9 @@ func _load_game_inner() -> bool:
 		le["paid"] = _clean_cost(pe.get("paid"))   # things built before costs existed refund nothing
 		if pe.has("set"):
 			le["set"] = str(pe["set"])
+		if ITEMS.has(str(pe.get("pick", ""))):
+			le["pick"] = str(pe["pick"])
+			factory.state(le)["pick"] = le["pick"]
 		if factory.is_junction(le) and typeof(pe.get("jb")) == TYPE_ARRAY:
 			for it in pe["jb"]:
 				if ITEMS.has(str(it)):
@@ -4443,7 +4468,7 @@ func _close_belt_bar() -> void:
 # --- selection bubble: tap something, act on it right where it is ----------
 const NAMES := {"miner": "Pump Drill", "harvester": "Kelp Raft", "smelter": "Stone Kiln", "constructor": "Press Works",
 	"lamp": "Lamp Post", "laundry": "Washing Line", "foundation": "Foundation", "foundation2": "Big Foundation",
-	"hub": "Lighthouse", "crate": "Supply Crate", "woodcutter": "Woodcutter's Hut", "sawmill": "Sawmill", "tidemill": "Tide Mill", "gearbox": "Gearbox", "splitter": "Splitter", "merger": "Merger", "tree": "Tree", "palm": "Palm", "bush": "Flower Bush", "rock": "Boulder"}
+	"hub": "Lighthouse", "crate": "Supply Crate", "woodcutter": "Woodcutter's Hut", "sawmill": "Sawmill", "tidemill": "Tide Mill", "gearbox": "Gearbox", "splitter": "Splitter", "merger": "Merger", "assembler": "Assembler", "foundry": "Foundry", "flag": "Flag", "tree": "Tree", "palm": "Palm", "bush": "Flower Bush", "rock": "Boulder"}
 var sel = null             # {kind: nature|building|belt|node, obj, at: Vector3}
 var bubble: PanelContainer
 var bubble_tail: Control
@@ -7198,6 +7223,100 @@ func _panel_test() -> void:
 	get_tree().quit()
 
 
+## v0.21: Lantern unlocks the Assembler and Foundry; the Assembler takes two
+## inputs (one belt each side) and makes frames; the Foundry only runs on power;
+## machines can be set to one recipe from their panel; two more shipments.
+func _foundry_test() -> void:
+	for i in range(8):
+		await get_tree().process_frame
+	var res := {}
+	var hub = _first("hub")
+	# Lantern unlocks them
+	goal_i = 3
+	for it in GOALS[3]["ship"]:
+		inv[it] = int(GOALS[3]["ship"][it])
+	_ship()
+	res["lantern_unlocks"] = factory.is_unlocked("assembler") and factory.is_unlocked("foundry") and goal_name() == "Breakwater"
+	res["two_more_shipments"] = GOALS.size() == 6 and GOALS[4]["name"] == "Breakwater" and GOALS[5]["name"] == "Beacon"
+	factory.free_build = true
+	var o: Vector2 = (hub["pos"] as Vector2) + Vector2(3.0, 8.0)
+	for e in placed.duplicate():
+		if e["key"] in PL.NATURE and (e["pos"] as Vector2).distance_to(o + Vector2(3, 0)) < 10.0:
+			_clear_nature(e, false)
+	# the Assembler: two belts in, one into each side, and frames come out
+	var asm := _build_placed("assembler", o + Vector2(5.0, 0.0), 0.0, gy(o.x + 5.0, o.y), false)
+	var ins := 0
+	for pd in ports_of(asm):
+		ins += 1 if pd["kind"] == "in" else 0
+	res["assembler_two_inputs"] = ins == 2
+	var dp := _build_placed("miner", o + Vector2(0.0, -2.0), 0.0, gy(o.x, o.y - 2.0), false, {"product": "iron_plate"})
+	var dr := _build_placed("miner", o + Vector2(0.0, 2.0), 0.0, gy(o.x, o.y + 2.0), false, {"product": "iron_rod"})
+	_link_belt(dp, 0, asm, 0)
+	_link_belt(dr, 0, asm, 1)
+	var ma: Dictionary = factory.state(asm)
+	for i in range(900):
+		factory.step(0.1)
+		ma["out"].clear()
+	res["frames_made"] = int(ma["made"]) >= 3
+	print("FOUNDRY frames made ", ma["made"])
+	# the Foundry: no power, no steel
+	var fo := _build_placed("foundry", o + Vector2(5.0, 5.0), 0.0, gy(o.x + 5.0, o.y + 5.0), false)
+	var mf: Dictionary = factory.state(fo)
+	mf["in"] = {"iron_ingot": 6, "stone": 3}
+	for i in range(100):
+		factory.step(0.1)
+	res["foundry_needs_power"] = int(mf["made"]) == 0 and factory.state_of(fo) == "off" and factory.status_of(fo).contains("power")
+	# a Tide Mill and a shaft: now it makes steel
+	var spot = _shore_spot(fo["pos"])
+	if spot != null:
+		var mill := _build_placed("tidemill", spot[0], spot[1], gy(spot[0].x, spot[0].y), false)
+		_build_shaft(mill, fo, false)
+		factory.power_dirty = true
+	for i in range(200):
+		factory.step(0.1)
+		mf["out"].clear()
+	res["powered_makes_steel"] = spot != null and int(mf["made"]) >= 2
+	print("FOUNDRY steel made ", mf["made"], " power ", factory.power_text(fo))
+	# a kiln set to bricks takes clay and turns ironsand away; Auto takes both
+	var kl := _build_placed("smelter", o + Vector2(10.0, 0.0), 0.0, gy(o.x + 10.0, o.y), false)
+	factory.set_pick(kl, "brick")
+	res["pick_limits"] = factory.accepts(kl, "clay") and not factory.accepts(kl, "ironsand")
+	factory.set_pick(kl, "")
+	res["auto_takes_all"] = factory.accepts(kl, "clay") and factory.accepts(kl, "ironsand")
+	# the panel offers the picks, and a tap sets one
+	machine_ui.open(kl)
+	await get_tree().process_frame
+	res["panel_picks"] = machine_ui.pick_row.visible and machine_ui.pick_btns.has("") and machine_ui.pick_btns.has("iron_ingot") and machine_ui.pick_btns.has("brick")
+	if machine_ui.pick_btns.has("copper_ingot"):
+		await _press(machine_ui.pick_btns["copper_ingot"])
+	res["chip_sets_pick"] = str(factory.state(kl)["pick"]) == "copper_ingot" and machine_ui.slots.has("in:copper_ore") and not machine_ui.slots.has("in:ironsand")
+	await _snap("foundry_panel")
+	machine_ui.close()
+	# the Press keeps its own switch, no picks
+	var pr := _build_placed("constructor", o + Vector2(10.0, 4.0), 0.0, gy(o.x + 10.0, o.y + 4.0), false)
+	machine_ui.open(pr)
+	await get_tree().process_frame
+	res["press_keeps_switch"] = machine_ui.set_row.visible and not machine_ui.pick_row.visible
+	machine_ui.close()
+	target = Vector3(o.x + 5.0, pad_y, o.y + 2.5)
+	cur_target = target
+	dist = 15.0
+	for i in range(60):
+		await get_tree().process_frame
+	await _snap("foundry_scene")
+	# shipping the last one: all shipped
+	goal_i = 5
+	for it in GOALS[5]["ship"]:
+		inv[it] = int(GOALS[5]["ship"][it])
+	_ship()
+	res["beacon_last"] = goal_i == GOALS.size()
+	var ok := true
+	for kk in res:
+		ok = ok and res[kk]
+	print("FOUNDRYTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
 ## v0.20: zoom out further, pins on free nodes when zoomed out, a goal item's
 ## row marks its nodes, dots over stuck machines, production in the Stores.
 func _overview_test() -> void:
@@ -8075,6 +8194,7 @@ func _save_test(phase: String) -> void:
 		var sp6 = _cut_belt(belt_spot(Vector2(mp.x, mp.z), 0.5), "splitter")
 		_link_belt(sp6, 3, k7, 0)
 		factory.jstate(sp6)["buf"] = ["ironsand"]
+		factory.set_pick(k7, "copper_ingot")
 		_save_game()
 		var f6 := FileAccess.open(exp_path, FileAccess.WRITE)
 		f6.store_string(JSON.stringify({"sp": sp6["id"], "d": d6["id"], "k6": k6["id"], "k7": k7["id"], "belts": belts.size()}))
@@ -8096,6 +8216,8 @@ func _save_test(phase: String) -> void:
 					side = true
 		res["splitter_loaded"] = sp7 != null and sp7["key"] == "splitter" and belts.size() == int(ex7["belts"])
 		res["links_loaded"] = into and on and side
+		var k7b = _entry_by_id(int(ex7["k7"]))
+		res["pick_loaded"] = k7b != null and str(factory.state(k7b).get("pick", "")) == "copper_ingot"
 		# the held ironsand came back (the splitter may already have passed it on)
 		res["holding_loaded"] = sp7 != null and _sand_total() - int(inv.get("ironsand", 0)) >= 1
 	elif phase == "5":

@@ -26,6 +26,9 @@ const FOOT := {
 	"sawmill": [Vector2(2, 2), Vector2(1, 1)],
 	"tidemill": [Vector2(2, 2), Vector2(1, 1)],
 	"gearbox": [Vector2(0.6, 0.6), Vector2(0.5, 0.5)],
+	"assembler": [Vector2(2, 2), Vector2(1, 1)],
+	"foundry": [Vector2(2, 2), Vector2(1, 1)],
+	"flag": [Vector2(0.3, 0.3), Vector2(0.5, 0.5)],
 	"splitter": [Vector2(0.7, 0.7), Vector2(0.5, 0.5)],
 	"merger": [Vector2(0.7, 0.7), Vector2(0.5, 0.5)],
 }
@@ -39,6 +42,8 @@ const SOCKETS := {
 	"smelter": [Vector2(0.0, 1.0), 2],
 	"constructor": [Vector2(0.0, 1.0), 2],
 	"sawmill": [Vector2(0.0, 1.0), 2],
+	"assembler": [Vector2(0.0, 1.0), 2],
+	"foundry": [Vector2(0.0, 1.0), 2],
 }
 ## Where a Tide Mill's wheel dips into the sea (centre-relative): at the end
 ## of a short jetty, since the beaches shelve gently.
@@ -58,6 +63,11 @@ const PORTS := {
 		{"p": Vector2(0.7, -1.5), "d": Vector2(0, -1), "k": "in"}],
 	"woodcutter": [{"p": Vector2(0.5, -0.15), "d": Vector2(1, 0), "k": "out"}],
 	"sawmill": [{"p": Vector2(-1, 0.0), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(1, 0.3), "d": Vector2(1, 0), "k": "out"}],
+	# two inputs side by side on the back, one output
+	"assembler": [{"p": Vector2(-1, -0.45), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(-1, 0.45), "d": Vector2(-1, 0), "k": "in"},
+		{"p": Vector2(1, 0.25), "d": Vector2(1, 0), "k": "out"}],
+	"foundry": [{"p": Vector2(-1, -0.45), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(-1, 0.45), "d": Vector2(-1, 0), "k": "in"},
+		{"p": Vector2(1, 0.25), "d": Vector2(1, 0), "k": "out"}],
 	# junctions (made by the belt tool): back, front, left, right
 	"splitter": [{"p": Vector2(-0.35, 0), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(0.35, 0), "d": Vector2(1, 0), "k": "out"},
 		{"p": Vector2(0, -0.35), "d": Vector2(0, -1), "k": "out"}, {"p": Vector2(0, 0.35), "d": Vector2(0, 1), "k": "out"}],
