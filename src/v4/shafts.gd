@@ -310,9 +310,12 @@ func build() -> void:
 	if game.sound:
 		game.sound.play("place", -5.0)
 	_discard()
-	_show_knobs(true)
 	game._changed()
 	game._toast("Shaft built")
+	if game.desktop and Input.is_key_pressed(KEY_SHIFT):
+		_show_knobs(true)
+	else:
+		end()
 
 
 # ---------------------------------------------------------------------------

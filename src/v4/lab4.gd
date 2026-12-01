@@ -6671,7 +6671,8 @@ func _belt_test() -> void:
 	belt_tool.build()
 	var built: Dictionary = belts[belts.size() - 1]
 	res["check_builds_linked"] = belts.size() == nb0 + 1 and built["la"] != null and built["la"]["id"] == mi["id"] and built["lb"] != null and built["lb"]["id"] == ki["id"]
-	res["tool_stays_open"] = belt_tool.active and belt_tool.phase == "idle"
+	res["check_ends_tool"] = not belt_tool.active and dock.visible
+	_start_belt()   # (the check ends the tool; pick Conveyor again to carry on)
 	# a second finger mid-draw drops the half-drawn belt (that gesture is for the camera)
 	var p_out2: Dictionary = ports_of(ki)[1]
 	var s_o2 := cam.unproject_position(Vector3(p_out2["pos"].x, p_out2["y"], p_out2["pos"].y))
@@ -6752,6 +6753,7 @@ func _belt_test() -> void:
 	belt_tool.build()
 	res["belt_built"] = belts.size() == before + 1
 	var first_bl: Dictionary = belts[belts.size() - 1]
+	_start_belt()   # the check ended the tool; picking Conveyor again rings the loose end
 	var ringed := false
 	for m in belt_tool.port_markers:
 		if Vector2(m.position.x, m.position.z).distance_to(first_bl["b"]) < 0.01:
@@ -8651,11 +8653,17 @@ func _edge_test() -> void:
 	var n0 := placed.size()
 	await _press(placer.place_btn)
 	var first = placed[placed.size() - 1]
-	res["keeps_placing"] = placed.size() == n0 + 1 and placer.active and placer.key == "smelter" and not dock.visible
-	await _snap("edge_repeat")
-	res["next_beside"] = placer.geo_ok and placer.pos.distance_to(first["pos"]) > 1.5 and placer.pos.distance_to(first["pos"]) < 4.5
+	res["check_ends_placing"] = placed.size() == n0 + 1 and not placer.active and dock.visible
+	# repeat placing (a PC with Shift) puts the next ghost beside the last one
+	_start_placing("smelter")
+	placer.repeat = true
+	placer.raw = placer.find_free_near((first["pos"] as Vector2) + Vector2(4.0, 0.0))
+	placer._update()
 	await _press(placer.place_btn)
-	res["second_built"] = placed.size() == n0 + 2 and placer.active
+	var second = placed[placed.size() - 1]
+	res["repeat_keeps_placing"] = placed.size() == n0 + 2 and placer.active and placer.key == "smelter"
+	res["next_beside"] = placer.geo_ok and placer.pos.distance_to(second["pos"]) > 1.5 and placer.pos.distance_to(second["pos"]) < 4.5
+	placer.repeat = false
 	placer.cancel()
 	res["x_ends_it"] = not placer.active and dock.visible
 	# 3. a new ghost never starts on top of what's in the middle of the screen

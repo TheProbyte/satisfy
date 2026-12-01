@@ -109,7 +109,7 @@ var block_why := ""       # why it's red (shown in the hint)
 var cost := {}            # what building it costs (empty when moving)
 var ghost_var := 0        # variant of a new tree/bush/rock (so the ghost matches the result)
 var geo_ok := false       # the spot itself is fine (it may still be too dear)
-var repeat := true        # keep placing the same thing after a build, until X
+var repeat := false       # keep placing after a build (a PC with Shift held does)
 var placed_count := 0     # builds since begin() (tests)
 
 var ghost: Node3D
@@ -380,7 +380,8 @@ func confirm() -> void:
 	if not game.factory.pay(price):
 		game._toast(game.short_text(game.factory.missing(price)))
 		return
-	var again := repeat and k != "tidemill"
+	# the check builds it and ends placing; on a PC, Shift keeps going
+	var again: bool = (repeat or (game.desktop and Input.is_key_pressed(KEY_SHIFT))) and k != "tidemill"
 	cancel(not again)
 	game._clear_many(clear_now)
 	var extra := {"var": ghost_var} if k in NATURE else {}

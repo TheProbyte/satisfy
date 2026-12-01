@@ -1018,8 +1018,11 @@ func build() -> void:
 	if game.sound:
 		game.sound.play("belt", -3.0)
 	_discard()
-	_show_ports(true)
-	game._toast("Connected!" if connected else "Built - drag from its end to keep going")
+	game._toast("Connected!" if connected else "Built - pick Conveyor again to carry on from its end")
+	if game.desktop and Input.is_key_pressed(KEY_SHIFT):
+		_show_ports(true)   # a PC with Shift held keeps drawing
+	else:
+		end()               # the check builds it and ends the tool
 
 
 ## Move `part` of a combined price out of `total` (what a junction cost) and return it.

@@ -9,7 +9,14 @@ more so at high tide. The tide only ever helps, it never floods your builds.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.25 (portrait, and PC)
+## Current build: v0.26 (portrait, and PC)
+
+**The check ends build mode.** Tapping ✓ builds the thing and puts you back in normal mode, so your
+next tap selects things again. That goes for buildings, conveyors and drive shafts. To carry on a
+conveyor from its loose end, pick Conveyor again and drag from the ring at its end. (On a PC, hold
+Shift when you click to keep placing.)
+
+## v0.25 (portrait, and PC)
 
 **Feels like a PC game.**
 - **Placing follows the mouse:** pick a building and its ghost follows your cursor; a click builds
