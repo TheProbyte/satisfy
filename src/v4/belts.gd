@@ -408,6 +408,12 @@ var b := Vector2.ZERO
 var b_y := 0.0
 var b_fix := Vector2.ZERO
 var b_link = null            # {id, port} of a machine input
+var a_split := {}            # starting on another belt's middle: {bl, s, c, y, dir} (a splitter goes there)
+var b_merge := {}            # ending on another belt's middle (a merger goes there)
+const JHALF := 0.35          # a junction's half size: its ports sit this far from its centre
+var jghost_a: MeshInstance3D
+var jghost_b: MeshInstance3D
+var _rerouting := {}         # a built belt lifted off to be re-routed (put back on cancel)
 # the chosen route
 var a_dir := Vector2(1, 0)
 var b_dir := Vector2(1, 0)
@@ -454,7 +460,26 @@ func setup(g) -> void:
 	game.world.add_child(preview)
 	marker_a = _ring(Color("#5fd3a0"), 0.2)
 	marker_b = _ring(Color("#ffd166"), 0.2)
+	jghost_a = _jghost()
+	jghost_b = _jghost()
 	_build_ui()
+
+
+## A see-through block where a splitter or merger will go.
+func _jghost() -> MeshInstance3D:
+	var m := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.72, 0.26, 0.72)
+	m.mesh = bm
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(0.55, 1.0, 0.85, 0.5)
+	m.material_override = mat
+	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	m.visible = false
+	game.world.add_child(m)
+	return m
 
 
 func _ring(col: Color, r: float) -> MeshInstance3D:
@@ -485,7 +510,35 @@ func begin() -> void:
 	_refresh_ui()
 
 
+## Re-route a built belt: it's lifted off and its ends become the handles. Check
+## builds the new route (paying the difference); X puts the old one back.
+func reroute(bl: Dictionary) -> void:
+	begin()
+	_rerouting = game.lift_belt(bl)
+	var snap: Dictionary = _rerouting
+	a = snap["a"]
+	a_y = snap["ya"]
+	a_link = snap["la"]
+	a_from = game._belt_by_id(int(snap["from"])) if int(snap["from"]) != -1 else null
+	a_fix = snap["da"] if (a_link != null or a_from != null) else Vector2.ZERO
+	b = snap["b"]
+	b_y = snap["yb"]
+	b_link = snap["lb"]
+	b_fix = snap["db"] if b_link != null else Vector2.ZERO
+	a_split = {}
+	b_merge = {}
+	phase = "edit"
+	_recompute()
+
+
+func _put_back() -> void:
+	if not _rerouting.is_empty():
+		game.restore_belt(_rerouting)
+		_rerouting = {}
+
+
 func end() -> void:
+	_put_back()
 	active = false
 	phase = "idle"
 	drag = ""
@@ -501,6 +554,7 @@ func end() -> void:
 
 ## Throw the preview away and wait for the next drag.
 func _discard() -> void:
+	_put_back()
 	phase = "idle"
 	drag = ""
 	pts = []
@@ -509,9 +563,13 @@ func _discard() -> void:
 	a_link = null
 	a_from = null
 	b_link = null
+	a_split = {}
+	b_merge = {}
 	preview.visible = false
 	marker_a.visible = false
 	marker_b.visible = false
+	jghost_a.visible = false
+	jghost_b.visible = false
 	_refresh_ui()
 
 
@@ -583,6 +641,13 @@ func _snap_end(p: Vector2, which: String) -> Dictionary:
 				best = d2
 				hit = {"pos": bl["b"], "y": bl["yb"], "dir": (bl["db"] as Vector2).normalized(), "link": null, "from": bl}
 	if hit.is_empty():
+		# the middle of another belt: branch off it (start) or join it (end)
+		var other: Dictionary = b_merge if which == "a" else a_split
+		# only when the finger is on the belt itself (a near miss still starts a free belt)
+		var sp: Dictionary = game.belt_spot(p, maxf(0.3, 10.0 * game._world_per_px()), other.get("bl"))
+		if sp.has("c"):
+			hit = {"pos": sp["c"], "y": sp["y"], "dir": Vector2.ZERO, "link": null, "from": null, "spot": sp}
+	if hit.is_empty():
 		var g: Vector2 = (p / 0.25).round() * 0.25 if snap_grid else p
 		hit = {"pos": g, "y": game.gy(g.x, g.y), "dir": Vector2.ZERO, "link": null, "from": null}
 	return hit
@@ -595,16 +660,18 @@ func _set_end(which: String, s: Dictionary) -> void:
 		a_fix = s["dir"]
 		a_link = s["link"]
 		a_from = s["from"]
+		a_split = s.get("spot", {})
 	else:
 		b = s["pos"]
 		b_y = s["y"]
 		b_fix = s["dir"]
 		b_link = s["link"]
+		b_merge = s.get("spot", {})
 
 
 func _snapshot() -> Dictionary:
 	return {"a": a, "a_y": a_y, "a_fix": a_fix, "a_link": a_link, "a_from": a_from,
-		"b": b, "b_y": b_y, "b_fix": b_fix, "b_link": b_link}
+		"b": b, "b_y": b_y, "b_fix": b_fix, "b_link": b_link, "a_split": a_split, "b_merge": b_merge}
 
 
 func _restore(s: Dictionary) -> void:
@@ -619,6 +686,8 @@ func _restore(s: Dictionary) -> void:
 	b_y = s["b_y"]
 	b_fix = s["b_fix"]
 	b_link = s["b_link"]
+	a_split = s.get("a_split", {})
+	b_merge = s.get("b_merge", {})
 
 
 ## Start drawing at ground point p. On an input, the finger moves the start
@@ -717,7 +786,32 @@ func _route_options() -> Array:
 	return [best]
 
 
+## A branch leaves (or a join enters) the junction by the side facing the other end.
+func _junction_ends() -> void:
+	if not a_split.is_empty():
+		var c: Vector2 = a_split["c"]
+		var n := Vector2(-a_split["dir"].y, a_split["dir"].x)
+		var side := 1.0 if n.dot(b - c) >= 0.0 else -1.0
+		a = c + n * side * JHALF
+		a_fix = n * side
+		a_y = a_split["y"]
+	if not b_merge.is_empty():
+		var c2: Vector2 = b_merge["c"]
+		var n2 := Vector2(-b_merge["dir"].y, b_merge["dir"].x)
+		var side2 := 1.0 if n2.dot(a - c2) >= 0.0 else -1.0
+		b = c2 + n2 * side2 * JHALF
+		b_fix = -n2 * side2
+		b_y = b_merge["y"]
+
+
+## Which side port (2 = left, 3 = right) a junction end uses.
+func _side_port(spot: Dictionary, end: Vector2) -> int:
+	var n := Vector2(-spot["dir"].y, spot["dir"].x)
+	return 3 if n.dot(end - (spot["c"] as Vector2)) > 0.0 else 2
+
+
 func _recompute() -> void:
+	_junction_ends()
 	options = []
 	pts = []
 	if a.distance_to(b) < 0.3:
@@ -784,6 +878,8 @@ func _validate() -> void:
 			continue
 		if a_from != null and o.get("belt") == a_from:
 			continue
+		if (not a_split.is_empty() and o.get("belt") == a_split["bl"]) or (not b_merge.is_empty() and o.get("belt") == b_merge["bl"]):
+			continue
 		var rec = o.get("rec")
 		if rec != null and ((a_link != null and rec["id"] == a_link["id"]) or (b_link != null and rec["id"] == b_link["id"])):
 			continue
@@ -795,11 +891,21 @@ func _validate() -> void:
 				if o["kind"] == "nature" and not clears.has(rec):
 					clears.append(rec)   # belts clear trees and rocks in their way
 				break
+	if not a_split.is_empty() and not b_merge.is_empty() and a_split["bl"] == b_merge["bl"]:
+		state = 2
+		why = "Can't branch off and join the same belt"
+		return
 	cost = game.factory.belt_cost(L)
+	for jc in [a_split, b_merge]:
+		if not jc.is_empty():
+			var jk := "splitter" if jc == a_split else "merger"
+			var add: Dictionary = game.factory.cost_of(jk)
+			for it in add:
+				cost[it] = int(cost.get(it, 0)) + int(add[it])
 	var miss: Dictionary = game.factory.missing(cost)
 	if not miss.is_empty():
 		state = 2
-		why = "Needs " + game.factory.cost_text(miss) + " more"
+		why = game.short_text(miss)
 
 
 func _drill_node_of(link, o: Dictionary) -> bool:
@@ -838,6 +944,13 @@ func _draw_preview() -> void:
 	marker_b.visible = true
 	marker_a.position = Vector3(a.x, a_y + 0.14, a.y)
 	marker_b.position = Vector3(b.x, b_y + 0.14, b.y)
+	for pair in [[jghost_a, a_split], [jghost_b, b_merge]]:
+		var g: MeshInstance3D = pair[0]
+		var sp: Dictionary = pair[1]
+		g.visible = not sp.is_empty()
+		if g.visible:
+			g.position = Vector3(sp["c"].x, sp["y"] + 0.13, sp["c"].y)
+			g.rotation = Vector3(0, -(sp["dir"] as Vector2).angle(), 0)
 
 
 # ---------------------------------------------------------------------------
@@ -853,19 +966,71 @@ func build() -> void:
 	if a_from != null:
 		carry = game.belt_item(a_from)
 	var price := cost.duplicate()
+	var old: Dictionary = _rerouting
+	if not old.is_empty():
+		game.factory.refund(old["paid"])   # re-routing: the old belt's cost counts towards the new
 	if not game.factory.pay(price):
-		game._toast("Needs " + game.factory.cost_text(game.factory.missing(price)) + " more")
+		if not old.is_empty():
+			game.factory.pay(old["paid"])
+		game._toast(game.short_text(game.factory.missing(price)))
 		return
 	game._clear_many(clears.duplicate())
+	var belt_paid := price.duplicate()
+	var made_junctions := []
+	if not a_split.is_empty():
+		var je = game._cut_belt(a_split, "splitter")
+		if je == null:
+			game.factory.refund(price)
+			game._toast("Can't branch there - try a straight stretch")
+			return
+		je["paid"] = _take_cost(belt_paid, game.factory.cost_of("splitter"))
+		made_junctions.append(je["id"])
+		a_link = {"id": je["id"], "port": _side_port(a_split, a)}
+		carry = ""
+	if not b_merge.is_empty():
+		var je2 = game._cut_belt(b_merge, "merger")
+		if je2 == null:
+			game.factory.refund(belt_paid)
+			game._toast("Can't join there - try a straight stretch")
+			return
+		je2["paid"] = _take_cost(belt_paid, game.factory.cost_of("merger"))
+		made_junctions.append(je2["id"])
+		b_link = {"id": je2["id"], "port": _side_port(b_merge, b)}
 	var nb: Dictionary = game._build_belt(a, a_dir, a_y, a_link, b, b_dir, b_y, b_link, pts, carry, square)
-	nb["paid"] = price
+	nb["paid"] = belt_paid
 	if a_from != null:
 		nb["from"] = a_from["id"]
+	if not old.is_empty():
+		# the same belt, newly routed: it keeps its id; what rode it goes to the stores
+		nb["id"] = old["id"]
+		if (old["b"] as Vector2).distance_to(b) > 0.05:
+			for o in game.belts:
+				if o != nb and o.get("from", -1) == nb["id"]:
+					o["from"] = -1
+		for it in old["items"]:
+			game._add_inv(it[0], 1)
+		_rerouting = {}
+		game.remember({"t": "reroute", "id": nb["id"], "before": old, "what": "re-routing the conveyor"})
+	else:
+		game.remember({"t": "belt", "id": nb["id"], "junctions": made_junctions, "what": "Conveyor"})
 	game._changed()
 	var connected := b_link != null
 	_discard()
 	_show_ports(true)
 	game._toast("Connected!" if connected else "Built - drag from its end to keep going")
+
+
+## Move `part` of a combined price out of `total` (what a junction cost) and return it.
+func _take_cost(total: Dictionary, part: Dictionary) -> Dictionary:
+	var out := {}
+	for it in part:
+		var n := mini(int(part[it]), int(total.get(it, 0)))
+		if n > 0:
+			out[it] = n
+			total[it] = int(total[it]) - n
+			if int(total[it]) == 0:
+				total.erase(it)
+	return out
 
 
 # ---------------------------------------------------------------------------
@@ -1070,12 +1235,18 @@ func _hint_text() -> String:
 	if state == 2:
 		return why
 	if phase == "drawing":
+		if not b_merge.is_empty():
+			return "Joins that belt - lift your finger"
+		if not a_split.is_empty():
+			return "Branches off that belt - lift your finger to check it"
 		return "Plugs into that input - lift your finger" if b_link != null else "Lift your finger to check it"
 	var price: String = (" - costs " + game.factory.cost_text(cost)) if not cost.is_empty() else ""
 	if state == 1:
 		if not clears.is_empty():
 			return "Clears %s%s" % [game._clear_summary(clears), price]
 		return "Crosses something - you can still build it" + price
+	if not a_split.is_empty() or not b_merge.is_empty():
+		return ("A splitter shares the belt between both ways" if not a_split.is_empty() else "A merger joins this belt onto that one") + price
 	return "Adjust the round ends, then tap the check" + price
 
 

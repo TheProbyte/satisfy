@@ -111,7 +111,7 @@ func _ready() -> void:
 	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "paneltest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
 		if _args.has(f):
 			starter = true
-	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest")
+	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest") or _args.has("junctiontest") or _args.has("undotest")
 	if _args.has("newislandtest"):
 		no_save = false
 		save_path = "user://test_island2.json"
@@ -122,7 +122,7 @@ func _ready() -> void:
 	if _args.has("savetest"):
 		no_save = false
 		save_path = "user://test_island.json"
-		if _args["savetest"] == "1" and FileAccess.file_exists(save_path):
+		if _args["savetest"] in ["1", "6"] and FileAccess.file_exists(save_path):
 			DirAccess.remove_absolute(save_path)
 		if _args["savetest"] == "4":
 			# a save written by v0.11: no tiers, unlocks or costs yet
@@ -187,6 +187,7 @@ func _ready() -> void:
 	add_child(machine_ui)
 	machine_ui.setup(self)
 	_build_place_arrow()
+	_build_undo_button()
 	_build_bubble()
 	_build_info_sheet()
 	_set_progress(0.95, "Warming up")
@@ -328,6 +329,10 @@ func _ready() -> void:
 		_panel_test()
 	if _args.has("edgetest"):
 		_edge_test()
+	if _args.has("junctiontest"):
+		_junction_test()
+	if _args.has("undotest"):
+		_undo_test()
 	if _args.has("powershot"):
 		_power_shot()
 	if _args.has("econtest"):
@@ -1404,6 +1409,7 @@ func _layout() -> void:
 		info_sheet.offset_bottom = -(bar_top + 8)
 	if machine_ui:
 		machine_ui.panel.offset_bottom = -(bar_top + 8)
+	_refresh_undo()
 
 
 func _apply_corners() -> void:
@@ -2784,6 +2790,8 @@ func _build_prop(key: String, parent: Node3D, v: int = -1) -> Dictionary:
 		"woodcutter": return P4.woodcutter(parent, Vector3.ZERO)
 		"tidemill": return P4.tidemill(parent, Vector3.ZERO)
 		"gearbox": return P4.gearbox(parent, Vector3.ZERO)
+		"splitter": return P4.junction(parent, Vector3.ZERO, false)
+		"merger": return P4.junction(parent, Vector3.ZERO, true)
 		"sawmill": return P4.sawmill(parent, Vector3.ZERO)
 		"foundation": return P4.foundation(parent, Vector3.ZERO, 1)
 		"foundation2": return P4.foundation(parent, Vector3.ZERO, 2)
@@ -2793,7 +2801,7 @@ func _build_prop(key: String, parent: Node3D, v: int = -1) -> Dictionary:
 ## The building plus its conveyor hoods (used for real objects, ghosts and previews).
 func _build_prop_full(key: String, parent: Node3D, v: int = -1) -> Dictionary:
 	var rec := _build_prop(key, parent, v)
-	if PL.PORTS.has(key):
+	if PL.PORTS.has(key) and not (key in FX.JUNCTIONS):
 		var f: Array = PL.FOOT[key]
 		parent.set_meta("hoods", P4.port_hoods(parent, PL.PORTS[key], f[1]))
 	if PL.SOCKETS.has(key) and key != "gearbox" and (factory == null or factory.is_unlocked("shaft")):
@@ -3196,6 +3204,8 @@ func _move_placed(entry: Dictionary, pos: Vector2, rot: float, y: float) -> void
 
 
 func _remove_placed(entry: Dictionary, puff: bool) -> void:
+	if factory.is_junction(entry):
+		_heal_junction(entry)
 	obstacles.erase(entry["obstacle"])
 	placed.erase(entry)
 	_by_id.erase(entry["id"])
@@ -3410,6 +3420,8 @@ func _save_game() -> void:
 			pe["mout"] = e["m"]["out"]
 			if str(e["m"].get("last", "")) != "":
 				pe["ml"] = e["m"]["last"]   # what it made last (its panel shows that when idle)
+		if e.has("j") and not (e["j"]["buf"] as Array).is_empty():
+			pe["jb"] = e["j"]["buf"]
 		d["placed"].append(pe)
 	for bl in belts:
 		d["belts"].append({"id": bl["id"], "a": _v2a(bl["a"]), "da": _v2a(bl["da"]), "ya": bl["ya"], "la": _link_a(bl["la"]),
@@ -3473,6 +3485,10 @@ func _load_game_inner() -> bool:
 		le["paid"] = _clean_cost(pe.get("paid"))   # things built before costs existed refund nothing
 		if pe.has("set"):
 			le["set"] = str(pe["set"])
+		if factory.is_junction(le) and typeof(pe.get("jb")) == TYPE_ARRAY:
+			for it in pe["jb"]:
+				if ITEMS.has(str(it)):
+					factory.jstate(le)["buf"].append(str(it))
 		if factory.is_machine(le) and (pe.has("min") or pe.has("mout")):
 			var ms: Dictionary = factory.state(le)
 			if ITEMS.has(str(pe.get("ml", ""))):
@@ -3650,6 +3666,376 @@ func tide_word() -> String:
 
 func water_y() -> float:
 	return (water - W4.BASE_E) * W4.Y_SCALE
+
+
+# --- belt snapshots: re-routing and undo ---------------------------------------
+func belt_snapshot(bl: Dictionary) -> Dictionary:
+	var items := []
+	for it in bl.get("flow", []):
+		items.append([it["it"], float(it["s"])])
+	return {"id": bl["id"], "a": bl["a"], "da": bl["da"], "ya": bl["ya"], "la": bl["la"], "b": bl["b"], "db": bl["db"],
+		"yb": bl["yb"], "lb": bl["lb"], "from": bl.get("from", -1), "pts": (bl["pts"] as Array).duplicate(),
+		"paid": bl.get("paid", {}).duplicate(), "carry": bl.get("carry", ""), "square": bl.get("square", true), "items": items}
+
+
+## Take a belt out of the world without refunding anything (its items go back
+## onto it if it's restored). Belts chained from it keep pointing at its id.
+func lift_belt(bl: Dictionary) -> Dictionary:
+	var snap := belt_snapshot(bl)
+	belts.erase(bl)
+	for o in bl["obs"]:
+		obstacles.erase(o)
+	for it in bl.get("flow", []):
+		factory._release(it)
+	bl["flow"] = []
+	(bl["mesh"] as Node3D).queue_free()
+	_refresh_occupancy()
+	return snap
+
+
+## Put a lifted belt back exactly as it was (same id, shape, links, items).
+func restore_belt(snap: Dictionary, with_items: bool = true) -> Dictionary:
+	var bl := _build_belt(snap["a"], snap["da"], snap["ya"], snap["la"], snap["b"], snap["db"], snap["yb"], snap["lb"], snap["pts"], snap["carry"], snap["square"])
+	bl["id"] = snap["id"]
+	bl["from"] = snap["from"]
+	bl["paid"] = snap["paid"].duplicate()
+	if with_items:
+		for i in range((snap["items"] as Array).size() - 1, -1, -1):
+			var pr: Array = snap["items"][i]
+			factory._push(bl, pr[0])
+			bl["flow"][bl["flow"].size() - 1]["s"] = pr[1]
+		# _push appends at the back; items were saved front first
+		(bl["flow"] as Array).sort_custom(func(x, y): return float(x["s"]) > float(y["s"]))
+	return bl
+
+
+# --- undo ------------------------------------------------------------------------
+var undo_stack := []        # what the player did, newest last (not saved)
+var undo_btn: Button
+const UNDO_MAX := 30
+
+
+func remember(act: Dictionary) -> void:
+	undo_stack.append(act)
+	if undo_stack.size() > UNDO_MAX:
+		undo_stack.pop_front()
+	_refresh_undo()
+
+
+## A building about to be taken down: what it was and which belts were plugged in.
+func remember_unbuild(e: Dictionary) -> void:
+	var links := []
+	for bl in belts:
+		for k in ["la", "lb"]:
+			if bl[k] != null and bl[k]["id"] == e["id"]:
+				links.append([bl["id"], k, int(bl[k]["port"])])
+	var shafts_of := []
+	for sh in _shafts_of(e):
+		shafts_of.append({"a": sh["a"], "b": sh["b"], "flip": sh["flip"], "paid": sh.get("paid", {})})
+	remember({"t": "unbuild", "key": e["key"], "id": e["id"], "pos": e["pos"], "rot": e["rot"], "y": e["y"],
+		"product": e.get("product", ""), "var": e.get("var", 0), "set": factory.state(e)["set"] if factory.is_machine(e) else "",
+		"paid": e.get("paid", {}).duplicate(), "links": links, "shafts": shafts_of, "what": NAMES.get(e["key"], e["key"])})
+
+
+func _belt_by_id(id: int) -> Variant:
+	for bl in belts:
+		if bl["id"] == id:
+			return bl
+	return null
+
+
+func _build_undo_button() -> void:
+	undo_btn = _round_button(42, _icon_undo, undo)
+	undo_btn.anchor_top = 1.0
+	undo_btn.anchor_bottom = 1.0
+	undo_btn.offset_left = EDGE + 4.0
+	undo_btn.offset_right = EDGE + 46.0
+	undo_btn.visible = false
+	ui.add_child(undo_btn)
+
+
+func _icon_undo(ci: Control, c: Vector2, r: float) -> void:
+	var col := Color("#3d6a6a")
+	ci.draw_arc(c + Vector2(r * 0.15, r * 0.1), r * 0.72, PI * 1.05, PI * 2.35, 18, col, 2.4, true)
+	var tip := c + Vector2(r * 0.15, r * 0.1) + Vector2.from_angle(PI * 1.05) * r * 0.72
+	ci.draw_colored_polygon(PackedVector2Array([tip + Vector2(-r * 0.42, -r * 0.05), tip + Vector2(r * 0.28, -r * 0.3), tip + Vector2(r * 0.12, r * 0.42)]), col)
+
+
+func _refresh_undo() -> void:
+	if undo_btn == null:
+		return
+	undo_btn.offset_top = -(bar_top + 14.0 + 42.0)
+	undo_btn.offset_bottom = -(bar_top + 14.0)
+	undo_btn.visible = not undo_stack.is_empty() and drawer_open == "" and not (machine_ui != null and machine_ui.is_open())
+	undo_btn.move_to_front()
+
+
+## Undo the newest thing the player did (paying again for what comes back).
+func undo() -> void:
+	if undo_stack.is_empty():
+		return
+	var act: Dictionary = undo_stack[undo_stack.size() - 1]
+	var done := false
+	match str(act["t"]):
+		"build":
+			var e = _entry_by_id(int(act["id"]))
+			if e != null:
+				_remove_placed(e, true)
+			done = true
+		"move":
+			var e2 = _entry_by_id(int(act["id"]))
+			if e2 != null:
+				_move_placed(e2, act["pos"], act["rot"], act["y"])
+			done = true
+		"belt":
+			var bl = _belt_by_id(int(act["id"]))
+			if bl != null:
+				_remove_belt(bl)
+			for jid in act.get("junctions", []):
+				var je = _entry_by_id(int(jid))
+				if je != null:
+					_remove_placed(je, true)
+			done = true
+		"shaft":
+			for sh in shafts.duplicate():
+				if sh["id"] == int(act["id"]):
+					_remove_shaft(sh)
+			done = true
+		"unbelt":
+			var snap: Dictionary = act["snap"]
+			if factory.pay(snap["paid"]):
+				restore_belt(snap, false)
+				done = true
+			else:
+				_toast(short_text(factory.missing(snap["paid"])) + " to undo that")
+		"unshaft":
+			var ea = _entry_by_id(int(act["a"]))
+			var eb = _entry_by_id(int(act["b"]))
+			if ea != null and eb != null and factory.pay(act["paid"]):
+				_build_shaft(ea, eb, act["flip"], act["paid"])
+				done = true
+			elif ea == null or eb == null:
+				done = true
+			else:
+				_toast(short_text(factory.missing(act["paid"])) + " to undo that")
+		"unbuild":
+			if factory.pay(act["paid"]):
+				var ne := _build_placed(act["key"], act["pos"], act["rot"], act["y"], true, {"id": int(act["id"]), "product": act["product"], "var": act["var"]})
+				ne["paid"] = act["paid"]
+				if act["set"] != "":
+					ne["set"] = act["set"]
+				for ln in act["links"]:
+					var b2 = _belt_by_id(int(ln[0]))
+					if b2 != null and b2[ln[1]] == null:
+						b2[ln[1]] = {"id": ne["id"], "port": ln[2]}
+						_reroute_belt(b2)
+				for sd in act["shafts"]:
+					var other = _entry_by_id(int(sd["b"] if int(sd["a"]) == ne["id"] else sd["a"]))
+					if other != null and factory.pay(sd["paid"]):
+						var a_e = ne if int(sd["a"]) == ne["id"] else other
+						var b_e = other if a_e == ne else ne
+						_build_shaft(a_e, b_e, sd["flip"], sd["paid"])
+				done = true
+			else:
+				_toast(short_text(factory.missing(act["paid"])) + " to undo that")
+		"reroute":
+			var nb = _belt_by_id(int(act["id"]))
+			var old: Dictionary = act["before"]
+			if nb != null:
+				var now := lift_belt(nb)
+				factory.refund(now["paid"])
+				for it in now["items"]:
+					_add_inv(it[0], 1)
+			if factory.pay(old["paid"]):
+				restore_belt(old, false)
+			done = true
+	if done:
+		undo_stack.pop_back()
+		_toast("Undone: " + str(act.get("what", "that")))
+		_changed()
+	_refresh_undo()
+
+
+# --- junctions: branching off and joining belts --------------------------------
+const JHALF := 0.35
+
+
+## The point and heading `s` tiles along a belt.
+func _belt_point(bl: Dictionary, s: float) -> Vector3:
+	var pts: Array = bl["pts"]
+	var cum: PackedFloat32Array = bl["cum"]
+	s = clampf(s, 0.0, float(bl["len"]))
+	var i := 0
+	while i < pts.size() - 2 and cum[i + 1] < s:
+		i += 1
+	var seg: float = cum[i + 1] - cum[i]
+	var k := (s - cum[i]) / seg if seg > 1e-4 else 0.0
+	return (pts[i] as Vector3).lerp(pts[i + 1], k)
+
+
+func _belt_dir(bl: Dictionary, s: float) -> Vector2:
+	var p0 := _belt_point(bl, maxf(s - 0.1, 0.0))
+	var p1 := _belt_point(bl, minf(s + 0.1, float(bl["len"])))
+	return Vector2(p1.x - p0.x, p1.z - p0.z).normalized()
+
+
+## The spot on a belt's middle nearest `p` where a junction fits:
+## {bl, s, c, y, dir}; {why} if it's too near an end or a bend; {} if no belt is close.
+func belt_spot(p: Vector2, radius: float, exclude = null) -> Dictionary:
+	var best := radius
+	var hit := {}
+	for bl in belts:
+		if bl == exclude or not bl.has("cum"):
+			continue
+		var pts: Array = bl["pts"]
+		var cum: PackedFloat32Array = bl["cum"]
+		for i in range(pts.size() - 1):
+			var a2 := Vector2(pts[i].x, pts[i].z)
+			var b2 := Vector2(pts[i + 1].x, pts[i + 1].z)
+			var ab := b2 - a2
+			var l2 := ab.length_squared()
+			if l2 < 1e-8:
+				continue
+			var t := clampf((p - a2).dot(ab) / l2, 0.0, 1.0)
+			var d := (a2 + ab * t).distance_to(p)
+			if d < best:
+				best = d
+				hit = {"bl": bl, "s": cum[i] + t * sqrt(l2)}
+	if hit.is_empty():
+		return hit
+	var bl2: Dictionary = hit["bl"]
+	var s2: float = hit["s"]
+	if s2 < JHALF + 0.3 or s2 > float(bl2["len"]) - JHALF - 0.3:
+		return {"why": "Too near the belt's end"}
+	if absf(_belt_dir(bl2, s2 - JHALF).angle_to(_belt_dir(bl2, s2 + JHALF))) > 0.2:
+		return {"why": "Branch from a straight stretch"}
+	var c3 := _belt_point(bl2, s2)
+	hit["c"] = Vector2(c3.x, c3.z)
+	hit["y"] = c3.y
+	hit["dir"] = _belt_dir(bl2, s2)
+	return hit
+
+
+## Cut a belt around a spot and put a junction there: the belt keeps its id and
+## now ends in the junction's back; a new belt carries on from its front to
+## wherever the old one went. Items, costs and chained belts follow. Returns the
+## junction, or null.
+func _cut_belt(spot: Dictionary, jk: String) -> Variant:
+	var bl: Dictionary = spot["bl"]
+	if not belts.has(bl):
+		return null
+	var s: float = spot["s"]
+	var dir: Vector2 = spot["dir"]
+	var y: float = spot["y"]
+	var je := _build_placed(jk, spot["c"], dir.angle(), y, true)
+	var ports := ports_of(je)
+	var in_i := 0 if jk == "splitter" else 1
+	var out_i := 1 if jk == "splitter" else 0
+	var p_in: Vector2 = ports[in_i]["pos"]
+	var p_out: Vector2 = ports[out_i]["pos"]
+	var s0 := s - JHALF
+	var s1 := s + JHALF
+	var pts: Array = bl["pts"]
+	var cum: PackedFloat32Array = bl["cum"]
+	var up := []
+	var dn := []
+	for i in range(pts.size()):
+		if cum[i] < s0 - 0.03:
+			up.append(pts[i])
+		elif cum[i] > s1 + 0.03:
+			dn.append(pts[i])
+	up.append(Vector3(p_in.x, y, p_in.y))
+	dn.push_front(Vector3(p_out.x, y, p_out.y))
+	# what it cost splits by length (so the two halves still refund the whole)
+	var L: float = bl["len"]
+	var paid: Dictionary = bl.get("paid", {})
+	var pu := {}
+	var pd := {}
+	for it in paid:
+		var v := int(paid[it])
+		var u := int(floor(v * s0 / maxf(L, 0.01)))
+		if u > 0:
+			pu[it] = u
+		if v - u > 0:
+			pd[it] = v - u
+	var nb := _build_belt(p_out, dir, y, {"id": je["id"], "port": out_i}, bl["b"], bl["db"], bl["yb"], bl["lb"], dn, "", bl.get("square", true))
+	nb["paid"] = pd
+	for o in belts:
+		if o != nb and o.get("from", -1) == bl["id"]:
+			o["from"] = nb["id"]
+	# items: before the cut stay on, after it move to the new belt, under the junction go in it
+	var keep := []
+	var moved := []
+	var js: Dictionary = factory.jstate(je)
+	for it in bl.get("flow", []):
+		var fs: float = it["s"]
+		if fs <= s0:
+			keep.append(it)
+		elif fs >= s1:
+			it["s"] = fs - s1
+			it["c"] = 0
+			moved.append(it)
+		else:
+			if js["buf"].size() < FX.JUNCTION_BUF:
+				js["buf"].append(it["it"])
+			else:
+				_add_inv(it["it"], 1)
+			factory._release(it)
+	nb["flow"] = moved
+	bl["flow"] = keep
+	bl["b"] = p_in
+	bl["db"] = dir
+	bl["yb"] = y
+	bl["lb"] = {"id": je["id"], "port": in_i}
+	bl["paid"] = pu
+	_belt_geometry(bl, up)
+	return je
+
+
+## Undo a cut: a junction left with just its straight-through pair (back in,
+## front out) becomes one belt again. True if it did.
+func _heal_junction(je: Dictionary) -> bool:
+	var ins := []
+	var outs := []
+	for bl in belts:
+		if bl["lb"] != null and bl["lb"]["id"] == je["id"]:
+			ins.append(bl)
+		if bl["la"] != null and bl["la"]["id"] == je["id"]:
+			outs.append(bl)
+	var in_i := 0 if je["key"] == "splitter" else 1
+	var out_i := 1 if je["key"] == "splitter" else 0
+	if ins.size() != 1 or outs.size() != 1 or int(ins[0]["lb"]["port"]) != in_i or int(outs[0]["la"]["port"]) != out_i:
+		return false
+	var bi: Dictionary = ins[0]
+	var bo: Dictionary = outs[0]
+	var pts: Array = (bi["pts"] as Array).duplicate()
+	pts.append_array(bo["pts"])
+	var off: float = float(bi["len"]) + Vector3(bi["pts"][bi["pts"].size() - 1]).distance_to(bo["pts"][0])
+	var flow := []
+	for it in bo.get("flow", []):
+		it["s"] = float(it["s"]) + off
+		it["c"] = 0
+		flow.append(it)
+	for it2 in bi.get("flow", []):
+		flow.append(it2)
+	var paid: Dictionary = bi.get("paid", {}).duplicate()
+	for it3 in bo.get("paid", {}):
+		paid[it3] = int(paid.get(it3, 0)) + int(bo["paid"][it3])
+	bi["b"] = bo["b"]
+	bi["db"] = bo["db"]
+	bi["yb"] = bo["yb"]
+	bi["lb"] = bo["lb"]
+	bi["paid"] = paid
+	bi["flow"] = flow
+	for o in belts:
+		if o.get("from", -1) == bo["id"]:
+			o["from"] = bi["id"]
+	belts.erase(bo)
+	for o2 in bo["obs"]:
+		obstacles.erase(o2)
+	(bo["mesh"] as Node3D).queue_free()
+	_belt_geometry(bi, pts)
+	return true
 
 
 ## Re-plug a belt to wherever its machines' ports are now.
@@ -3851,7 +4237,7 @@ func _close_belt_bar() -> void:
 # --- selection bubble: tap something, act on it right where it is ----------
 const NAMES := {"miner": "Pump Drill", "harvester": "Kelp Raft", "smelter": "Stone Kiln", "constructor": "Press Works",
 	"lamp": "Lamp Post", "laundry": "Washing Line", "foundation": "Foundation", "foundation2": "Big Foundation",
-	"hub": "Lighthouse", "crate": "Supply Crate", "woodcutter": "Woodcutter's Hut", "sawmill": "Sawmill", "tidemill": "Tide Mill", "gearbox": "Gearbox", "tree": "Tree", "palm": "Palm", "bush": "Flower Bush", "rock": "Boulder"}
+	"hub": "Lighthouse", "crate": "Supply Crate", "woodcutter": "Woodcutter's Hut", "sawmill": "Sawmill", "tidemill": "Tide Mill", "gearbox": "Gearbox", "splitter": "Splitter", "merger": "Merger", "tree": "Tree", "palm": "Palm", "bush": "Flower Bush", "rock": "Boulder"}
 var sel = null             # {kind: nature|building|belt|node, obj, at: Vector3}
 var bubble: PanelContainer
 var bubble_tail: Control
@@ -3927,7 +4313,12 @@ func _build_bubble() -> void:
 	axe_btn.gui_input.connect(_axe_input)
 	row.add_child(axe_btn)
 	move_btn = _round_button(42, _icon_move, func():
-		if sel != null and sel["kind"] in ["nature", "building"]:
+		if sel != null and sel["kind"] == "belt":
+			var bl: Dictionary = sel["obj"]
+			_deselect()
+			_placing_changed(true)
+			belt_tool.reroute(bl)
+		elif sel != null and sel["kind"] in ["nature", "building"]:
 			var e: Dictionary = sel["obj"]
 			_placing_changed(true)
 			placer.begin(e["key"], e))
@@ -3936,10 +4327,13 @@ func _build_bubble() -> void:
 		if sel == null:
 			return
 		if sel["kind"] == "belt":
+			remember({"t": "unbelt", "snap": belt_snapshot(sel["obj"]), "what": "Conveyor"})
 			_remove_belt(sel["obj"])
 		elif sel["kind"] == "shaft":
+			remember({"t": "unshaft", "a": sel["obj"]["a"], "b": sel["obj"]["b"], "flip": sel["obj"]["flip"], "paid": sel["obj"].get("paid", {}), "what": "Drive Shaft"})
 			_remove_shaft(sel["obj"])
 		elif sel["kind"] == "building":
+			remember_unbuild(sel["obj"])
 			_remove_placed(sel["obj"], true)
 		_deselect()
 		_changed())
@@ -4032,7 +4426,7 @@ func _select(kind: String, obj, at: Vector3) -> void:
 	sel = {"kind": kind, "obj": obj, "at": at}
 	selected_belt = obj if kind == "belt" else null
 	axe_btn.visible = kind == "nature"
-	move_btn.visible = kind == "nature" or kind == "building"
+	move_btn.visible = kind == "nature" or kind == "belt" or (kind == "building" and not (obj["key"] in FX.JUNCTIONS))
 	remove_btn.visible = kind == "belt" or kind == "shaft" or (kind == "building" and not (obj["key"] in PL.KEEP))
 	set_btn.visible = false
 	info_btn.visible = false
@@ -4073,6 +4467,10 @@ func _select_text() -> void:
 				st = factory.mill_text(obj)
 			elif obj["key"] == "gearbox":
 				st = "Branches and turns drive shafts"
+			elif obj["key"] == "splitter":
+				st = "Shares a belt between its outputs, in turn (holding %d)" % factory.jstate(obj)["buf"].size()
+			elif obj["key"] == "merger":
+				st = "Joins belts into one, taking each in turn (holding %d)" % factory.jstate(obj)["buf"].size()
 			bubble_sub.text = st if st != "" else ("Move it, or take it down" if remove_btn.visible else "Move it anywhere")
 			var pw: String = factory.power_text(obj)
 			bubble_power.text = pw
@@ -4086,6 +4484,9 @@ func _select_text() -> void:
 			bubble_title.text = "Conveyor"
 			var fl: Array = obj.get("flow", [])
 			bubble_sub.text = ("Carrying %d %s" % [fl.size(), ITEMS[fl[0]["it"]][0].to_lower()]) if not fl.is_empty() else "Empty for now"
+			var stuck: String = factory.stuck_why(obj)
+			if stuck != "":
+				bubble_sub.text = stuck + ". Tap Move to re-route it, or remove it."
 		"shaft":
 			bubble_title.text = "Drive Shaft"
 			var spd := float(obj.get("s", 0.0))
@@ -5584,7 +5985,9 @@ func _belt_test() -> void:
 	res["drag_from_input"] = belt_tool.phase == "edit" and belt_tool.b_link != null and belt_tool.b_link["id"] == hub_e["id"] and belt_tool.a.distance_to(hp["pos"] + Vector2(0, -2.0)) < 0.2
 	belt_tool._discard()
 	# 6) a free belt to a diagonal target: an L (first and last legs on the grid, 90 degrees apart)
-	belt_tool.draw_between(_o(14.0, 11.0), _o(15.5, 12.5))
+	# (starting on a belt now branches off it, so these start on open ground)
+	var fg := _off_belts(_o(14.0, 11.0))
+	belt_tool.draw_between(fg, fg + Vector2(1.5, 1.5))
 	var tp: Array = belt_tool.pts
 	var f0 := Vector2(tp[1].x - tp[0].x, tp[1].z - tp[0].z).normalized()
 	var f1 := Vector2(tp[tp.size() - 1].x - tp[tp.size() - 2].x, tp[tp.size() - 1].z - tp[tp.size() - 2].z).normalized()
@@ -5611,7 +6014,7 @@ func _belt_test() -> void:
 	# free starts work in every direction and leave toward the end
 	var dirs_ok := true
 	for d in [Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1), Vector2(1, 0)]:
-		belt_tool.draw_between(_o(14.0, 11.0), _o(14.0, 11.0) + d * 1.75)
+		belt_tool.draw_between(fg, fg + d * 1.75)
 		var good: bool = belt_tool.pts.size() > 1
 		if good:
 			var p0: Vector3 = belt_tool.pts[0]
@@ -5625,7 +6028,8 @@ func _belt_test() -> void:
 	res["free_start_any_direction"] = dirs_ok
 	# 7) a free belt, then keep going from its loose end
 	var before := belts.size()
-	belt_tool.draw_between(_o(13.75, 10.5), _o(15.75, 10.5))
+	var fg2 := _off_belts(_o(13.75, 10.5))
+	belt_tool.draw_between(fg2, fg2 + Vector2(2.0, 0.0))
 	res["draw_valid"] = belt_tool.phase == "edit" and belt_tool.state != 2
 	belt_tool.build()
 	res["belt_built"] = belts.size() == before + 1
@@ -5635,7 +6039,7 @@ func _belt_test() -> void:
 		if Vector2(m.position.x, m.position.z).distance_to(first_bl["b"]) < 0.01:
 			ringed = true
 	res["loose_end_ringed"] = ringed
-	belt_tool.draw_between(first_bl["b"] + Vector2(0.1, 0.05), _o(16.75, 11.75))
+	belt_tool.draw_between(first_bl["b"] + Vector2(0.1, 0.05), fg2 + Vector2(3.0, 1.25))
 	res["continues_from_end"] = belt_tool.a_from == first_bl and belt_tool.a.distance_to(first_bl["b"]) < 0.001
 	belt_tool.build()
 	var second_bl: Dictionary = belts[belts.size() - 1]
@@ -6587,6 +6991,363 @@ func _panel_test() -> void:
 	get_tree().quit()
 
 
+func _stores_sig() -> String:
+	var ks := inv.keys()
+	ks.sort()
+	var parts := []
+	for k in ks:
+		if int(inv[k]) != 0:
+			parts.append("%s=%d" % [k, int(inv[k])])
+	return ",".join(parts)
+
+
+## v0.19: undo brings back exactly what was there (paying again), and takes away
+## exactly what was built (refunding it); re-routing a belt keeps it the same
+## belt, and X puts the old route back untouched.
+func _undo_test() -> void:
+	for i in range(8):
+		await get_tree().process_frame
+	var res := {}
+	for it in ["wood", "stone", "iron_ingot", "plank", "iron_plate", "brick"]:
+		inv[it] = 200
+	var hub = _first("hub")
+	var o: Vector2 = (hub["pos"] as Vector2) + Vector2(3.0, 9.0)
+	for e in placed.duplicate():
+		if e["key"] in PL.NATURE and (e["pos"] as Vector2).distance_to(o + Vector2(3, 0)) < 9.0:
+			_clear_nature(e, false)
+	target = Vector3(o.x + 3.0, pad_y, o.y)
+	cur_target = target
+	dist = 16.0
+	for i in range(30):
+		await get_tree().process_frame
+	res["no_undo_yet"] = undo_stack.is_empty() and not undo_btn.visible
+	# 1. build, then undo: gone, and refunded
+	var sig0 := _stores_sig()
+	var n0 := placed.size()
+	_start_placing("smelter")
+	placer.raw = placer.find_free_near(o + Vector2(4.0, 0.0))
+	placer._update()
+	await _press(placer.place_btn)
+	placer.cancel()
+	var k: Dictionary = placed[placed.size() - 1]
+	res["built_and_paid"] = placed.size() == n0 + 1 and _stores_sig() != sig0 and undo_btn.visible
+	for i in range(20):
+		await get_tree().process_frame
+	await _snap("undo_button")
+	if not res["built_and_paid"]:
+		print("build: placed ", placed.size() - n0, " sig_changed ", _stores_sig() != sig0, " btn ", undo_btn.visible, " stack ", undo_stack.size())
+	await _press(undo_btn)
+	res["undo_build"] = placed.size() == n0 and not placed.has(k) and _stores_sig() == sig0
+	# 2. move, then undo: back where it was
+	var kl := _build_placed("smelter", o + Vector2(4.0, 0.0), 0.0, gy(o.x + 4.0, o.y), false)
+	kl["paid"] = factory.cost_of("smelter")
+	factory.pay(kl["paid"])
+	var p_old: Vector2 = kl["pos"]
+	placer.begin("smelter", kl)
+	placer.raw = placer.find_free_near(p_old + Vector2(0.0, 3.0))
+	placer._update()
+	placer.confirm()
+	var moved: bool = (kl["pos"] as Vector2).distance_to(p_old) > 1.0
+	if not moved:
+		print("move blocked: ", placer.block_why, " valid ", placer.valid)
+	undo()
+	res["undo_move"] = moved and (kl["pos"] as Vector2).distance_to(p_old) < 0.001
+	# 3. a drill belted into the kiln; remove the kiln from its bubble, then undo
+	var dr := _build_placed("miner", o, 0.0, gy(o.x, o.y), false, {"product": "ironsand"})
+	_link_belt(dr, 0, kl, 0)
+	var bl: Dictionary = belts[belts.size() - 1]
+	bl["paid"] = {"wood": 3}
+	var sig1 := _stores_sig()
+	_select("building", kl, Vector3(kl["pos"].x, kl["y"] + 1.0, kl["pos"].y))
+	await get_tree().process_frame
+	await _press(remove_btn)
+	var gone: bool = not placed.has(kl) and bl["lb"] == null
+	undo()
+	var back = _entry_by_id(kl["id"])
+	res["undo_remove"] = gone and back != null and bl["lb"] != null and bl["lb"]["id"] == kl["id"] and _stores_sig() == sig1
+	# 4. draw a belt, then undo
+	var b_n := belts.size()
+	var sig2 := _stores_sig()
+	_start_belt()
+	var fp := _off_belts(o + Vector2(0.0, -3.0))
+	belt_tool.draw_between(fp, fp + Vector2(3.0, 0.0))
+	belt_tool.build()
+	belt_tool.end()
+	var drew: bool = belts.size() == b_n + 1
+	undo()
+	res["undo_belt"] = drew and belts.size() == b_n and _stores_sig() == sig2
+	# 5. branch off the drill's belt, then undo: no splitter, one belt again, stores as before
+	var spot := belt_spot(Vector2(_belt_point(bl, float(bl["len"]) * 0.5).x, _belt_point(bl, float(bl["len"]) * 0.5).z), 0.5)
+	_start_belt()
+	belt_tool.draw_between(spot["c"], spot["c"] + Vector2(0.0, -2.5))
+	belt_tool.build()
+	belt_tool.end()
+	var branched := false
+	for e in placed:
+		branched = branched or e["key"] == "splitter"
+	undo()
+	var any_split := false
+	for e in placed:
+		any_split = any_split or e["key"] == "splitter"
+	res["undo_branch"] = branched and not any_split and belts.size() == b_n and bl["lb"] != null and bl["lb"]["id"] == kl["id"] and _stores_sig() == sig2
+	# 6. re-route the belt (flip its corner): the same belt; undo puts the old route back
+	var bid: int = bl["id"]
+	var pts0: int = (bl["pts"] as Array).size()
+	var len0: float = bl["len"]
+	_select("belt", bl, _belt_point(bl, 1.0))
+	await get_tree().process_frame
+	res["belt_has_move"] = move_btn.visible
+	for i in range(10):
+		await get_tree().process_frame
+	await _snap("belt_bubble")
+	await _press(move_btn)
+	res["reroute_opens"] = belt_tool.active and belt_tool.phase == "edit" and not belts.has(bl)
+	belt_tool.b = (kl["pos"] as Vector2) + Vector2(0.0, 2.5)
+	belt_tool.b_link = null
+	belt_tool.b_fix = Vector2.ZERO
+	belt_tool._recompute()
+	belt_tool.build()
+	belt_tool.end()
+	var nb = _belt_by_id(bid)
+	res["reroute_same_id"] = nb != null and nb != bl and absf(float(nb["len"]) - len0) > 0.2 and nb["lb"] == null
+	undo()
+	var ob = _belt_by_id(bid)
+	res["undo_reroute"] = ob != null and absf(float(ob["len"]) - len0) < 0.01 and ob["lb"] != null and ob["lb"]["id"] == kl["id"] and _stores_sig() == sig2
+	# 7. re-route, then X: the old belt is back untouched, nothing to undo added
+	var stack_n := undo_stack.size()
+	var sig3 := _stores_sig()
+	belt_tool.reroute(ob)
+	belt_tool._discard()
+	belt_tool.end()
+	var cb = _belt_by_id(bid)
+	res["reroute_cancel_restores"] = cb != null and (cb["pts"] as Array).size() == (ob["pts"] as Array).size() and cb["lb"] != null and cb["la"]["id"] == dr["id"] and undo_stack.size() == stack_n and _stores_sig() == sig3
+	# 8. undo empties out, and the button goes
+	while not undo_stack.is_empty():
+		undo()
+	res["button_hides"] = not undo_btn.visible
+	var ok := true
+	for kk in res:
+		ok = ok and res[kk]
+	print("UNDOTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+## The nearest point to `p` (on the quarter grid) that no belt passes within a tile of.
+func _off_belts(p: Vector2) -> Vector2:
+	for ring in range(0, 12):
+		for k in range(maxi(1, ring * 4)):
+			var a := TAU * k / maxi(1, ring * 4)
+			var q: Vector2 = ((p + Vector2(cos(a), sin(a)) * 0.5 * ring) / 0.25).round() * 0.25
+			var near := false
+			for bl in belts:
+				for pt in bl["pts"]:
+					if Vector2(pt.x, pt.z).distance_to(q) < 1.0:
+						near = true
+						break
+				if near:
+					break
+			if not near:
+				return q
+	return p
+
+
+## Count every ironsand in the world: stores, belts, machines, junctions.
+func _sand_total() -> int:
+	var n := int(inv.get("ironsand", 0))
+	for bl in belts:
+		for it in bl.get("flow", []):
+			if it["it"] == "ironsand":
+				n += 1
+	for e in placed:
+		n += int(factory.contents(e).get("ironsand", 0))
+	return n
+
+
+## v0.19: a real drag from a belt's middle makes a splitter that shares the line
+## evenly; a blocked branch sends everything the other way; dragging onto a
+## belt's middle makes a merger that carries both; taking the junction down
+## heals the belt with nothing lost; costs refund in full.
+func _junction_test() -> void:
+	for i in range(8):
+		await get_tree().process_frame
+	var res := {}
+	var hub = _first("hub")
+	var o: Vector2 = (hub["pos"] as Vector2) + Vector2(2.0, 9.0)
+	for e in placed.duplicate():
+		if e["key"] in PL.NATURE and (e["pos"] as Vector2).distance_to(o + Vector2(4, 0)) < 10.0:
+			_clear_nature(e, false)
+	factory.free_build = true
+	# a drill feeding a kiln 8 tiles east, and a second kiln north of the belt
+	var dr := _build_placed("miner", o, 0.0, gy(o.x, o.y), false, {"product": "ironsand"})
+	var k1 := _build_placed("smelter", o + Vector2(8.5, 0.2), 0.0, gy(o.x + 8.5, o.y), false)
+	var k2 := _build_placed("smelter", o + Vector2(4.5, -4.0), 0.0, gy(o.x + 4.5, o.y - 4.0), false)
+	_link_belt(dr, 0, k1, 0)
+	var main: Dictionary = belts[belts.size() - 1]
+	var belts0 := belts.size()
+	target = Vector3(o.x + 4.5, pad_y, o.y - 1.0)
+	cur_target = target
+	dist = 17.0
+	for i in range(40):
+		await get_tree().process_frame
+	# drag from the middle of the belt to the second kiln's input
+	var mid := _belt_point(main, float(main["len"]) * 0.5)
+	var k2in: Dictionary = ports_of(k2)[0]
+	_start_belt()
+	var s_mid := cam.unproject_position(mid + Vector3(0, 0.05, 0))
+	var s_in := cam.unproject_position(Vector3(k2in["pos"].x, k2["y"], k2in["pos"].y))
+	await _touch_ev(0, s_mid, true)
+	await _drag_ev([[0, s_mid, s_in]])
+	await _touch_ev(0, s_in, false)
+	res["preview_branches"] = not belt_tool.a_split.is_empty() and belt_tool.b_link != null and belts.size() == belts0
+	await _snap("junction_preview")
+	await _press(belt_tool.build_btn)
+	belt_tool.end()
+	var sp = null
+	for e in placed:
+		if e["key"] == "splitter":
+			sp = e
+	res["splitter_made"] = sp != null and belts.size() == belts0 + 2
+	res["cut_links"] = sp != null and main["lb"] != null and main["lb"]["id"] == sp["id"] and main["lb"]["port"] == 0
+	var down = null
+	var branch = null
+	for bl in belts:
+		if bl["la"] != null and sp != null and bl["la"]["id"] == sp["id"]:
+			if int(bl["la"]["port"]) == 1:
+				down = bl
+			else:
+				branch = bl
+	res["down_and_branch"] = down != null and down["lb"]["id"] == k1["id"] and branch != null and branch["lb"]["id"] == k2["id"]
+	for i in range(240):
+		await get_tree().process_frame
+	await _snap("junction_split")
+	# the line is shared in turn: both kilns get about the same
+	var m1: Dictionary = factory.state(k1)
+	var m2: Dictionary = factory.state(k2)
+	var got := func(m: Dictionary) -> int:
+		return int(m["made"]) + int(m["in"].get("ironsand", 0)) + (1 if m["busy"] != null else 0)
+	for i in range(150):   # warm up: what was already past the cut has arrived
+		factory.step(0.1)
+		m1["out"].clear()
+		m2["out"].clear()
+	var g10: int = got.call(m1)
+	var g20: int = got.call(m2)
+	for i in range(500):
+		factory.step(0.1)
+		m1["out"].clear()
+		m2["out"].clear()
+	var got1: int = got.call(m1) - g10
+	var got2: int = got.call(m2) - g20
+	res["shared_evenly"] = got1 >= 8 and absi(got1 - got2) <= 1
+	print("JUNCTION split k1=", got1, " k2=", got2)
+	# the branch blocked (its kiln gone): everything goes on to the first kiln
+	_remove_placed(k2, false)
+	var cap := int(float(branch["len"]) / FX.SPACING)
+	for i in range(3000):   # until the branch's belt has filled up
+		factory.step(0.1)
+		m1["out"].clear()
+		if (branch["flow"] as Array).size() >= cap:
+			break
+	var made_a := int(m1["made"])
+	for i in range(300):
+		factory.step(0.1)
+		m1["out"].clear()
+	var rate_after := int(m1["made"]) - made_a
+	res["blocked_branch_diverts"] = rate_after >= 10   # a drill's whole 24 a minute over 30 s is 12
+	print("JUNCTION after block k1 made ", rate_after, " in 30 s")
+	# taking the branch and the splitter down heals the belt, and nothing is lost
+	var before := _sand_total()
+	_remove_belt(branch)
+	_remove_placed(sp, false)
+	res["healed"] = belts.size() == belts0 and belts.has(main) and main["lb"] != null and main["lb"]["id"] == k1["id"] and main["la"]["id"] == dr["id"]
+	res["nothing_lost"] = _sand_total() == before
+	for i in range(100):
+		factory.step(0.1)
+		m1["out"].clear()
+	res["healed_belt_flows"] = int(m1["made"]) > made_a + rate_after
+	# a belt stopped by an item its machine can never use says so
+	var back_in: Dictionary = factory.clear_belt(main)
+	for it in back_in:
+		_add_inv(it, back_in[it])
+	factory._push(main, "wire")
+	main["flow"][0]["s"] = float(main["len"])
+	res["stuck_explained"] = factory.stuck_why(main).contains("can't use copper wire")
+	factory.clear_belt(main)
+	# a merger: a second drill's belt joins the middle of a belt into the lighthouse
+	var o2: Vector2 = o + Vector2(0.0, 5.0)
+	var hp: Dictionary = ports_of(hub)[1]
+	var d2 := _build_placed("miner", o2, 0.0, gy(o2.x, o2.y), false, {"product": "ironsand"})
+	var hin := -1
+	for i in range(ports_of(hub).size()):
+		if not port_taken(hub, i):
+			hin = i
+	_link_belt(d2, 0, hub, hin)
+	var line: Dictionary = belts[belts.size() - 1]
+	# the second drill stands 3 tiles beside the line, its output facing it
+	var at3 := _belt_point(line, 3.0)
+	var side := _belt_dir(line, 3.0)
+	var nrm := Vector2(-side.y, side.x)
+	var p3: Vector2 = Vector2(at3.x, at3.z) + nrm * 3.0
+	var d3 := _build_placed("miner", p3, (-nrm).angle(), gy(p3.x, p3.y), false, {"product": "ironsand"})
+	target = Vector3(o2.x + 3.0, pad_y, o2.y)
+	cur_target = target
+	for i in range(30):
+		await get_tree().process_frame
+	var spot := belt_spot(Vector2(_belt_point(line, 3.0).x, _belt_point(line, 3.0).z), 1.0)
+	var d3out: Dictionary = ports_of(d3)[0]
+	_start_belt()
+	if spot.has("c"):
+		var s_from := cam.unproject_position(Vector3(d3out["pos"].x, d3["y"], d3out["pos"].y))
+		var s_to := cam.unproject_position(Vector3(spot["c"].x, spot["y"] + 0.05, spot["c"].y))
+		await _touch_ev(0, s_from, true)
+		await _drag_ev([[0, s_from, s_to]])
+		await _touch_ev(0, s_to, false)
+		res["preview_merges"] = not belt_tool.b_merge.is_empty() and belt_tool.a_link != null
+		if belt_tool.state == 2:
+			print("merge preview blocked: ", belt_tool.why)
+		await _press(belt_tool.build_btn)
+	belt_tool.end()
+	var mg = null
+	for e in placed:
+		if e["key"] == "merger":
+			mg = e
+	res["merger_made"] = mg != null
+	for i in range(200):
+		await get_tree().process_frame
+	await _snap("junction_merge")
+	var del0 := int(factory.delivered.get("ironsand", 0))
+	for i in range(600):
+		factory.step(0.1)
+	var del1 := int(factory.delivered.get("ironsand", 0)) - del0
+	res["merge_carries_both"] = del1 >= 36   # two drills at 24 a minute for a minute (less the belt's travel)
+	print("JUNCTION merged delivered ", del1, " in 60 s")
+	# costs refund in full: build the cut for real money and take it down again
+	factory.free_build = false
+	for it in ["wood", "stone"]:
+		inv[it] = 40
+	var line2: Dictionary = main
+	var sp2 := belt_spot(Vector2(_belt_point(line2, 3.0).x, _belt_point(line2, 3.0).z), 1.0)
+	line2["paid"] = {"wood": 5}
+	var w0 := int(inv["wood"]) + 5
+	var s0 := int(inv["stone"])
+	var j2 = null
+	if sp2.has("c") and factory.pay(factory.cost_of("splitter")):
+		j2 = _cut_belt(sp2, "splitter")
+		j2["paid"] = factory.cost_of("splitter")
+	var halves_paid := 0
+	for bl in belts:
+		halves_paid += int(bl.get("paid", {}).get("wood", 0)) if (bl == line2 or (j2 != null and bl["la"] != null and bl["la"]["id"] == j2["id"])) else 0
+	res["paid_split_sums"] = halves_paid == 5
+	if j2 != null:
+		_remove_placed(j2, false)
+	_remove_belt(line2)
+	res["refunds_in_full"] = int(inv["wood"]) == w0 and int(inv["stone"]) == s0
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("JUNCTIONTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
 ## v0.18: the view stays put when picking a drill (an arrow points the way),
 ## placing carries on after a build, a new ghost starts on free ground, the
 ## "your machines hold..." and shipment warnings, the unlock card and NEW
@@ -7004,6 +7765,46 @@ func _save_test(phase: String) -> void:
 		_save_game()
 		var again = JSON.parse_string(FileAccess.get_file_as_string(save_path))
 		res["overwrite_saves"] = typeof(again) == TYPE_DICTIONARY and int(again["inv"]["wood"]) > w0 and again["placed"].size() == int(ex["placed"]) - 1
+	elif phase == "6":
+		# a branched line: drill -> splitter -> kiln, and a branch to a second kiln; the splitter holds an item
+		factory.free_build = true
+		var hub6 = _first("hub")
+		var o6: Vector2 = (hub6["pos"] as Vector2) + Vector2(2.0, 9.0)
+		for e in placed.duplicate():
+			if e["key"] in PL.NATURE and (e["pos"] as Vector2).distance_to(o6 + Vector2(4, 0)) < 9.0:
+				_clear_nature(e, false)
+		var d6 := _build_placed("miner", o6, 0.0, gy(o6.x, o6.y), false, {"product": "ironsand"})
+		var k6 := _build_placed("smelter", o6 + Vector2(8.5, 0.2), 0.0, gy(o6.x + 8.5, o6.y), false)
+		var k7 := _build_placed("smelter", o6 + Vector2(4.5, -4.0), 0.0, gy(o6.x + 4.5, o6.y - 4.0), false)
+		_link_belt(d6, 0, k6, 0)
+		var m6: Dictionary = belts[belts.size() - 1]
+		var mp := _belt_point(m6, float(m6["len"]) * 0.5)
+		var sp6 = _cut_belt(belt_spot(Vector2(mp.x, mp.z), 0.5), "splitter")
+		_link_belt(sp6, 3, k7, 0)
+		factory.jstate(sp6)["buf"] = ["ironsand"]
+		_save_game()
+		var f6 := FileAccess.open(exp_path, FileAccess.WRITE)
+		f6.store_string(JSON.stringify({"sp": sp6["id"], "d": d6["id"], "k6": k6["id"], "k7": k7["id"], "belts": belts.size()}))
+		f6.close()
+		res["saved_branch"] = sp6 != null and belts.size() == 3
+	elif phase == "7":
+		var ex7 = JSON.parse_string(FileAccess.get_file_as_string(exp_path))
+		var sp7 = _entry_by_id(int(ex7["sp"]))
+		var into := false
+		var on := false
+		var side := false
+		for bl in belts:
+			if bl["lb"] != null and sp7 != null and bl["lb"]["id"] == sp7["id"] and int(bl["lb"]["port"]) == 0 and bl["la"] != null and bl["la"]["id"] == int(ex7["d"]):
+				into = true
+			if bl["la"] != null and sp7 != null and bl["la"]["id"] == sp7["id"]:
+				if int(bl["la"]["port"]) == 1 and bl["lb"] != null and bl["lb"]["id"] == int(ex7["k6"]):
+					on = true
+				if int(bl["la"]["port"]) == 3 and bl["lb"] != null and bl["lb"]["id"] == int(ex7["k7"]):
+					side = true
+		res["splitter_loaded"] = sp7 != null and sp7["key"] == "splitter" and belts.size() == int(ex7["belts"])
+		res["links_loaded"] = into and on and side
+		# the held ironsand came back (the splitter may already have passed it on)
+		res["holding_loaded"] = sp7 != null and _sand_total() - int(inv.get("ironsand", 0)) >= 1
 	elif phase == "5":
 		res["past_harbor_has_power"] = goal_i == 3 and factory.is_unlocked("tidemill") and factory.is_unlocked("shaft") and factory.is_unlocked("gearbox")
 		_start_placing("tidemill")

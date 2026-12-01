@@ -856,6 +856,36 @@ static func gearbox(parent: Node3D, at: Vector3) -> Dictionary:
 	return r
 
 
+## A belt junction: a low stone block with a belt-coloured top and arrows
+## (splitter: one in, out three ways; merger: in three ways, one out).
+static func junction(parent: Node3D, at: Vector3, merger: bool) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit(-0.2)
+	var c := Vector3(0.5, 0.0, 0.5)
+	k.box(c, Vector3(0.7, 0.14, 0.7), STONE_D, STONEY, 0.05)
+	k.box(c + Vector3(0, 0.14, 0), Vector3(0.6, 0.05, 0.6), BELT, PLAIN, 0.04)
+	k.box(c + Vector3(0, 0.12, 0), Vector3(0.64, 0.04, 0.64), BRASS, BRASSY, 0.02)
+	var g := Color("#53d39b")
+	var bl := Color("#6aa8ff")
+	# arrows: little chevrons pointing the way items go
+	var dirs := [Vector2(1, 0), Vector2(0, -1), Vector2(0, 1)] if not merger else [Vector2(1, 0)]
+	var ins := [Vector2(-1, 0)] if not merger else [Vector2(-1, 0), Vector2(0, -1), Vector2(0, 1)]
+	for d in dirs:
+		var b := Basis(Vector3.UP, -atan2(d.y, d.x))
+		var o := c + Vector3(d.x, 0, d.y) * 0.2 + Vector3(0, 0.2, 0)
+		for side in [-1.0, 1.0]:
+			k.box(o + b * Vector3(0, 0, 0.05 * side), Vector3(0.12, 0.02, 0.035), g, PLAIN, 0.008, b * Basis(Vector3.UP, 0.7 * side))
+	for d2 in ins:
+		var b2 := Basis(Vector3.UP, -atan2(d2.y, d2.x))
+		var o2 := c + Vector3(d2.x, 0, d2.y) * 0.2 + Vector3(0, 0.2, 0)
+		for side2 in [-1.0, 1.0]:
+			k.box(o2 + b2 * Vector3(0, 0, 0.05 * side2), Vector3(0.12, 0.02, 0.035), bl, PLAIN, 0.008, b2 * Basis(Vector3.UP, -0.7 * side2))
+	k.cyl(c + Vector3(0, 0.19, 0), 0.07, 0.03, BRASS, BRASSY, -1.0, 0.01, 12)
+	k.commit(n)
+	return r
+
+
 ## The brass knobs drive shafts plug into. sockets: [local Vector2], centre = footprint centre.
 static func socket_knobs(parent: Node3D, sockets: Array, centre: Vector2, h: float) -> void:
 	var k := _kit(-0.1)

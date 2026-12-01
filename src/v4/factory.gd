@@ -74,7 +74,13 @@ const COSTS := {
 	"laundry": {"wood": 1, "fiber": 2},
 	"tidemill": {"plank": 16, "brick": 10, "iron_plate": 6},
 	"gearbox": {"iron_plate": 2, "plank": 1},
+	"splitter": {"wood": 2, "stone": 1},
+	"merger": {"wood": 2, "stone": 1},
 }
+## Belt junctions: made when you drag a belt from (splitter) or onto (merger) the
+## middle of another belt. They hold a couple of items and pass them on in turn.
+const JUNCTIONS := ["splitter", "merger"]
+const JUNCTION_BUF := 2
 const SHAFT_TILES_PER_PLANK := 2.0
 
 # --- power ------------------------------------------------------------------
@@ -89,7 +95,7 @@ const BELT_TILES_PER_WOOD := 2.0
 const START_STORES := {"wood": 12, "stone": 8}
 
 ## Built from the start; everything else comes with a shipment.
-const START_UNLOCKS := ["miner", "smelter", "woodcutter", "belt", "foundation", "lamp", "tree", "palm", "bush", "rock", "laundry"]
+const START_UNLOCKS := ["miner", "smelter", "woodcutter", "belt", "foundation", "lamp", "tree", "palm", "bush", "rock", "laundry", "splitter", "merger"]
 
 var game
 var free_build := false      # tests and the demo factory build without paying
@@ -169,6 +175,17 @@ static func cost_text(cost: Dictionary) -> String:
 # ---------------------------------------------------------------------------
 # Machines
 # ---------------------------------------------------------------------------
+func is_junction(e: Dictionary) -> bool:
+	return e["key"] in JUNCTIONS
+
+
+## A junction's state: the items it holds and whose turn it is.
+func jstate(e: Dictionary) -> Dictionary:
+	if not e.has("j"):
+		e["j"] = {"buf": [], "rr": 0, "last_in": -1}
+	return e["j"]
+
+
 func is_machine(e: Dictionary) -> bool:
 	return e["key"] in MACHINES
 
@@ -580,6 +597,9 @@ func held_in_machines(item: String) -> int:
 ## Everything a machine is holding (refunded when it's taken down).
 func contents(e: Dictionary) -> Dictionary:
 	var out := {}
+	if e.has("j"):
+		for it in e["j"]["buf"]:
+			out[it] = int(out.get(it, 0)) + 1
 	if not e.has("m"):
 		return out
 	var m: Dictionary = e["m"]
@@ -654,6 +674,17 @@ func _deliver(bl: Dictionary, it: Dictionary) -> bool:
 		var e = game._entry_by_id(bl["lb"]["id"])
 		if e == null:
 			return false
+		if is_junction(e):
+			var js := jstate(e)
+			if js["buf"].size() >= JUNCTION_BUF:
+				return false
+			# a merger takes its inputs in turn when more than one is waiting
+			if e["key"] == "merger" and js["last_in"] == bl["id"] and js["buf"].size() > 0 and _other_waiting(e, bl):
+				return false
+			js["buf"].append(it["it"])
+			js["last_in"] = bl["id"]
+			_release(it)
+			return true
 		if e["key"] == "hub":
 			game._add_inv(it["it"], 1)
 			delivered[it["it"]] = int(delivered.get(it["it"], 0)) + 1
@@ -688,15 +719,64 @@ func _move_items(dt: float) -> void:
 
 
 func _feed_outputs() -> void:
+	var outs_of := {}   # junction id -> its output belts
 	for bl in game.belts:
 		if bl["la"] == null:
 			continue
 		var e = game._entry_by_id(bl["la"]["id"])
-		if e == null or not e.has("m"):
+		if e == null:
+			continue
+		if is_junction(e):
+			if not outs_of.has(e["id"]):
+				outs_of[e["id"]] = [e, []]
+			outs_of[e["id"]][1].append(bl)
+			continue
+		if not e.has("m"):
 			continue
 		var m: Dictionary = e["m"]
 		if not m["out"].is_empty() and _room_at_start(bl):
 			_push(bl, m["out"].pop_front())
+	# junctions hand items to their outputs in turn, skipping any that are full
+	for jid in outs_of:
+		var e2: Dictionary = outs_of[jid][0]
+		var obs: Array = outs_of[jid][1]
+		obs.sort_custom(func(x, y): return int(x["la"]["port"]) < int(y["la"]["port"]))
+		var js := jstate(e2)
+		for k in range(obs.size()):
+			if js["buf"].is_empty():
+				break
+			var i: int = (int(js["rr"]) + k) % obs.size()
+			if _room_at_start(obs[i]):
+				_push(obs[i], js["buf"].pop_front())
+				js["rr"] = (i + 1) % obs.size()
+				break
+
+
+## Why a belt has stopped, if it's because the machine at its end can never
+## take the item at the front (a mixed belt): "" otherwise.
+func stuck_why(bl: Dictionary) -> String:
+	var f: Array = bl.get("flow", [])
+	if f.is_empty() or float(f[0]["s"]) < float(bl["len"]) - 0.001 or bl["lb"] == null:
+		return ""
+	var e = game._entry_by_id(bl["lb"]["id"])
+	if e == null or not is_machine(e) or e["key"] in ["miner", "woodcutter"]:
+		return ""
+	var item: String = f[0]["it"]
+	for r in _recipes_for(e):
+		if (r["in"] as Dictionary).has(item):
+			return ""
+	return "Stuck: the %s can't use %s" % [game.NAMES.get(e["key"], e["key"]), ITEMS[item][0].to_lower()]
+
+
+## Is another belt into this junction holding an item at its end?
+func _other_waiting(e: Dictionary, bl: Dictionary) -> bool:
+	for o in game.belts:
+		if o == bl or o["lb"] == null or o["lb"]["id"] != e["id"]:
+			continue
+		var f: Array = o.get("flow", [])
+		if not f.is_empty() and float(f[0]["s"]) >= float(o["len"]) - 0.001:
+			return true
+	return false
 
 
 ## Advance the whole factory by dt seconds (the game calls this every frame;

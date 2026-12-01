@@ -9,7 +9,26 @@ more so at high tide. The tide only ever helps, it never floods your builds.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.18 (portrait)
+## Current build: v0.19 (portrait)
+
+**Belts that branch, re-routing, and undo.**
+- **Split a belt:** with the Conveyor tool, start your drag on the middle of a belt. A see-through
+  block shows where a **Splitter** goes; when you tap the check it cuts the belt and your new belt
+  leaves from its side. It shares items between its outputs in turn, and if one way is full or
+  blocked the rest go the other way.
+- **Join a belt:** end your drag on the middle of a belt and a **Merger** joins your belt onto it,
+  taking each input in turn. (A splitter or merger costs 2 wood and 1 stone.)
+- Branch from a straight stretch, not right at a belt's end or on a bend. Take a junction down and
+  the belt it cut becomes one belt again; whatever it held goes back to your stores.
+- **Re-route a belt:** tap a belt and press Move. Its ends become handles again: drag them, flip the
+  corner, then tap the check (you pay only the difference). X puts the old belt back untouched.
+- **Undo:** an Undo button appears bottom-left after you build, move or remove something. It takes
+  back builds (refunded), moves, removals (paid for again, belts plugged back in), belts, branches
+  and re-routes, newest first.
+- A belt that's stopped because its machine can never use the item on it (an easy mix-up with
+  mergers) says so when you tap it.
+
+## v0.18
 
 **Smooth edges.**
 - **New app icon:** Gear Tide, a gear sinking into the tide (with a themed version for Pixel icons).

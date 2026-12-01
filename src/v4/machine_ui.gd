@@ -532,5 +532,6 @@ func _remove() -> void:
 		return
 	var e: Dictionary = entry
 	close()
+	game.remember_unbuild(e)
 	game._remove_placed(e, true)
 	game._changed()

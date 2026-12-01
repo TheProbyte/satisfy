@@ -26,6 +26,8 @@ const FOOT := {
 	"sawmill": [Vector2(2, 2), Vector2(1, 1)],
 	"tidemill": [Vector2(2, 2), Vector2(1, 1)],
 	"gearbox": [Vector2(0.6, 0.6), Vector2(0.5, 0.5)],
+	"splitter": [Vector2(0.7, 0.7), Vector2(0.5, 0.5)],
+	"merger": [Vector2(0.7, 0.7), Vector2(0.5, 0.5)],
 }
 ## Drive-shaft sockets (the brass knobs), centre-relative like PORTS, and how
 ## many shafts each takes. Kept apart from PORTS: they have no conveyor hood.
@@ -56,6 +58,11 @@ const PORTS := {
 		{"p": Vector2(0.7, -1.5), "d": Vector2(0, -1), "k": "in"}],
 	"woodcutter": [{"p": Vector2(0.5, -0.15), "d": Vector2(1, 0), "k": "out"}],
 	"sawmill": [{"p": Vector2(-1, 0.0), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(1, 0.3), "d": Vector2(1, 0), "k": "out"}],
+	# junctions (made by the belt tool): back, front, left, right
+	"splitter": [{"p": Vector2(-0.35, 0), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(0.35, 0), "d": Vector2(1, 0), "k": "out"},
+		{"p": Vector2(0, -0.35), "d": Vector2(0, -1), "k": "out"}, {"p": Vector2(0, 0.35), "d": Vector2(0, 1), "k": "out"}],
+	"merger": [{"p": Vector2(0.35, 0), "d": Vector2(1, 0), "k": "out"}, {"p": Vector2(-0.35, 0), "d": Vector2(-1, 0), "k": "in"},
+		{"p": Vector2(0, -0.35), "d": Vector2(0, -1), "k": "in"}, {"p": Vector2(0, 0.35), "d": Vector2(0, 1), "k": "in"}],
 }
 ## Trees, bushes and rocks: movable, choppable, and cleared by anything built over them.
 const NATURE := ["palm", "tree", "bush", "rock"]
@@ -349,6 +356,7 @@ func confirm() -> void:
 		editing = null
 		cancel()
 		game._clear_many(clear_now)
+		game.remember({"t": "move", "id": old["id"], "pos": old["pos"], "rot": old["rot"], "y": old["y"], "what": "moving the " + game.NAMES.get(old["key"], "thing")})
 		game._move_placed(old, p, r, yy)
 		game._changed()
 		return
@@ -362,6 +370,7 @@ func confirm() -> void:
 	var extra := {"var": ghost_var} if k in NATURE else {}
 	var built: Dictionary = game._build_placed(k, p, r, yy, true, extra)
 	built["paid"] = price
+	game.remember({"t": "build", "id": built["id"], "what": game.NAMES.get(k, k)})
 	game._changed()
 	if again:
 		# keep going: a fresh ghost of the same thing, beside the one just built

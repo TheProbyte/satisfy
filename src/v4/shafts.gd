@@ -305,7 +305,8 @@ func build() -> void:
 		game._toast("Needs " + game.factory.cost_text(game.factory.missing(price)) + " more")
 		return
 	game._clear_many(clears.duplicate())
-	game._build_shaft(a_e, b_e, flip, price)
+	var sh: Dictionary = game._build_shaft(a_e, b_e, flip, price)
+	game.remember({"t": "shaft", "id": sh["id"], "what": "Drive Shaft"})
 	_discard()
 	_show_knobs(true)
 	game._changed()
