@@ -1015,6 +1015,8 @@ func build() -> void:
 		game.remember({"t": "belt", "id": nb["id"], "junctions": made_junctions, "what": "Conveyor"})
 	game._changed()
 	var connected := b_link != null
+	if game.sound:
+		game.sound.play("belt", -3.0)
 	_discard()
 	_show_ports(true)
 	game._toast("Connected!" if connected else "Built - drag from its end to keep going")

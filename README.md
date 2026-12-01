@@ -9,7 +9,21 @@ more so at high tide. The tide only ever helps, it never floods your builds.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.21 (portrait)
+## Current build: v0.22 (portrait)
+
+**Sound.** The island has a voice now, all of it soft:
+- **The sea** rolls in and out the whole time, and **gulls** call now and then.
+- **A workshop hum** rises with how many machines are working on screen (and fades when you zoom out).
+- **Effects:** a woody thunk when you chop a tree, a knock for rocks, a rustle for bushes; a soft
+  thud and chime when you build, a rattle when a belt goes down, a poof when you take something
+  down, a pop when you take items from a machine, and a gentle click on buttons.
+- **Shipping:** the boat sounds its horn as it leaves, then a little chime for what you unlocked.
+- **Settings** has an **Effects** and an **Ambience** volume (slide to the left for off); they're saved.
+- The sounds are made by `tools/make_sounds.py` (synthesised, so no recordings to licence).
+- Also: the machine panel's MAKES chips sit on one line under their label (short names), so they
+  never wrap or shift the slots below.
+
+## v0.21
 
 **The Assembler and the Foundry.** Shipping Lantern now unlocks two new machines and the game goes
 on with two more shipments, **Breakwater** (20 frames, 20 steel) and **Beacon** (20 motors, 30 glass,

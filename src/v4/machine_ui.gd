@@ -26,7 +26,8 @@ var set_row: HBoxContainer
 var set_plates: Button
 var set_rods: Button
 var flow: HBoxContainer
-var pick_row: HFlowContainer
+var pick_row: VBoxContainer     # "MAKES" over one line of chips (no wrapping: it never shifts the slots)
+var pick_chips: HBoxContainer
 var pick_btns := {}        # out item ("" = Auto) -> Button
 var _pick_for = null
 var arrow: Control
@@ -100,10 +101,12 @@ func setup(g) -> void:
 	set_row.add_child(set_rods)
 	v.add_child(set_row)
 	# the others with more than one recipe: Auto, or pick one
-	pick_row = HFlowContainer.new()
-	pick_row.add_theme_constant_override("h_separation", 6)
-	pick_row.add_theme_constant_override("v_separation", 6)
+	pick_row = VBoxContainer.new()
+	pick_row.add_theme_constant_override("separation", 4)
 	pick_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pick_row.add_child(game._t("caption", "MAKES"))
+	pick_chips = _row(6)
+	pick_row.add_child(pick_chips)
 	v.add_child(pick_row)
 	# input -> progress -> output
 	flow = _row(6)
@@ -323,18 +326,15 @@ func _refresh_picks(e: Dictionary, force: bool) -> void:
 		return
 	if force or _pick_for != e or pick_btns.size() != opts.size() + 1:
 		_pick_for = e
-		for c in pick_row.get_children():
-			pick_row.remove_child(c)
+		for c in pick_chips.get_children():
+			pick_chips.remove_child(c)
 			c.queue_free()
 		pick_btns.clear()
-		var lbl: Label = game._t("caption", "MAKES")
-		lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		pick_row.add_child(lbl)
 		var keys := [""]
 		for r in opts:
 			keys.append((r["out"] as Dictionary).keys()[0])
 		for k in keys:
-			var b: Button = game._menu_button("Auto" if k == "" else FX.ITEMS[k][0], game.TEAL, Color("#eef3f1"))
+			var b: Button = game._menu_button("Auto" if k == "" else str(FX.ITEMS[k][0]).split(" ")[0], game.TEAL, Color("#eef3f1"))
 			b.custom_minimum_size = Vector2(0, 30)
 			b.toggle_mode = true
 			b.add_theme_stylebox_override("pressed", game._soft(Color("#bfe6dc"), 12, 1))
@@ -345,7 +345,7 @@ func _refresh_picks(e: Dictionary, force: bool) -> void:
 					game._toast("Makes whatever comes in" if k == "" else "Makes only " + FX.ITEMS[k][0].to_lower())
 					game._changed()
 				refresh(true))
-			pick_row.add_child(b)
+			pick_chips.add_child(b)
 			pick_btns[k] = b
 	var cur: String = str(fac.state(e).get("pick", ""))
 	for k2 in pick_btns:
@@ -535,6 +535,8 @@ func _fill(item: String) -> void:
 	var n: int = game.factory.fill_from_stores(entry, item)
 	if n > 0:
 		game._toast("Put %d %s in" % [n, FX.ITEMS[item][0].to_lower()])
+		if game.sound:
+			game.sound.play("take", -6.0)
 	elif int(game.inv.get(item, 0)) <= 0:
 		game._toast("No %s in your stores" % FX.ITEMS[item][0].to_lower())
 	else:
@@ -552,6 +554,8 @@ func _take(item: String) -> void:
 		var sl: Array = slots.get("out:" + item, [])
 		var from: Vector2 = (sl[0] as Control).get_global_rect().get_center() if not sl.is_empty() else panel.get_global_rect().get_center()
 		game._fly_items(got, from)
+		if game.sound:
+			game.sound.play("take", -4.0)
 	refresh(false)
 
 

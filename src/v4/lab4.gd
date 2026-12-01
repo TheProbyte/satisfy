@@ -111,7 +111,7 @@ func _ready() -> void:
 	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "paneltest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
 		if _args.has(f):
 			starter = true
-	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest") or _args.has("junctiontest") or _args.has("undotest") or _args.has("overviewtest") or _args.has("foundrytest")
+	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest") or _args.has("junctiontest") or _args.has("undotest") or _args.has("overviewtest") or _args.has("foundrytest") or _args.has("soundtest")
 	if _args.has("newislandtest"):
 		no_save = false
 		save_path = "user://test_island2.json"
@@ -188,6 +188,9 @@ func _ready() -> void:
 	machine_ui.setup(self)
 	_build_place_arrow()
 	_build_undo_button()
+	sound = preload("res://src/v4/sound.gd").new()
+	add_child(sound)
+	sound.setup(self)
 	_build_island_overlay()
 	_build_bubble()
 	_build_info_sheet()
@@ -338,6 +341,8 @@ func _ready() -> void:
 		_overview_test()
 	if _args.has("foundrytest"):
 		_foundry_test()
+	if _args.has("soundtest"):
+		_sound_test()
 	if _args.has("powershot"):
 		_power_shot()
 	if _args.has("econtest"):
@@ -1571,6 +1576,13 @@ func _load_settings() -> void:
 		haptics = bool(cf.get_value("ui", "haptics", true))
 		goal_collapsed = bool(cf.get_value("ui", "goal_folded", false))
 		text_scale = TEXT_LARGE if bool(cf.get_value("ui", "large_text", false)) else 1.0
+		if sound:
+			sound.sfx_vol = float(cf.get_value("sound", "effects", 0.8))
+			sound.amb_vol = float(cf.get_value("sound", "ambience", 0.6))
+			sound.apply_volumes()
+			if sfx_slider:
+				sfx_slider.set_value_no_signal(sound.sfx_vol)
+				amb_slider.set_value_no_signal(sound.amb_vol)
 		if text_scale != 1.0:
 			_apply_text_scale()
 		if text_btn:
@@ -1588,6 +1600,9 @@ func _save_settings() -> void:
 	cf.set_value("ui", "haptics", haptics)
 	cf.set_value("ui", "goal_folded", goal_collapsed)
 	cf.set_value("ui", "large_text", text_scale != 1.0)
+	if sound:
+		cf.set_value("sound", "effects", sound.sfx_vol)
+		cf.set_value("sound", "ambience", sound.amb_vol)
 	cf.save(settings_path)
 
 
@@ -1624,6 +1639,11 @@ const TS := {
 	"card": [11, INK_DARK, true],    # names on drawer cards
 	"hint": [11, TEAL, true],        # pill hints and messages
 }
+
+
+var sound                    # sound.gd: the sea, gulls, effects
+var sfx_slider: HSlider
+var amb_slider: HSlider
 
 
 ## Text size (Settings): every label and button text is its base size times this.
@@ -1881,6 +1901,36 @@ func _build_ui() -> void:
 		_save_settings()
 		_apply_text_scale())
 	mv.add_child(text_btn)
+	for pair in [["Effects", "sfx"], ["Ambience", "amb"]]:
+		var vrow := HBoxContainer.new()
+		vrow.add_theme_constant_override("separation", 8)
+		var vl: Label = _t("body", pair[0])
+		vl.custom_minimum_size = Vector2(74, 0)
+		vrow.add_child(vl)
+		var sl := HSlider.new()
+		sl.min_value = 0.0
+		sl.max_value = 1.0
+		sl.step = 0.05
+		sl.focus_mode = Control.FOCUS_NONE
+		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sl.custom_minimum_size = Vector2(0, 30)
+		var which: String = pair[1]
+		sl.value = 0.8 if which == "sfx" else 0.6
+		sl.value_changed.connect(func(v: float):
+			if sound == null:
+				return
+			if which == "sfx":
+				sound.sfx_vol = v
+			else:
+				sound.amb_vol = v
+			sound.apply_volumes()
+			_save_settings())
+		vrow.add_child(sl)
+		mv.add_child(vrow)
+		if which == "sfx":
+			sfx_slider = sl
+		else:
+			amb_slider = sl
 
 	# perspective slider (lower right, above the dock)
 	var sc := VBoxContainer.new()
@@ -2274,6 +2324,9 @@ func _ship() -> void:
 	_show_unlocked(g)
 	_buzz(40)
 	_sail_boat()
+	if sound:
+		sound.play("horn", -2.0, 0.0)
+		get_tree().create_timer(1.6).timeout.connect(func(): sound.play("unlock", -4.0, 0.0))
 	_goal_dirty = true
 	_changed()
 
@@ -3453,6 +3506,8 @@ func _remove_placed(entry: Dictionary, puff: bool) -> void:
 	var pv: Node3D = entry["pivot"]
 	_forget_anims(pv)
 	if puff:
+		if sound:
+			sound.play("remove", -4.0)
 		_dust(pv.position, 0.6)
 		var tw := create_tween()
 		tw.tween_property(pv, "scale", Vector3(1.1, 0.02, 1.1), 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
@@ -4304,6 +4359,8 @@ func _remove_belt(bl: Dictionary) -> void:
 		_add_inv(it, back[it])
 	factory.refund(bl.get("paid", {}))
 	var m: Node3D = bl["mesh"]
+	if sound:
+		sound.play("remove", -6.0)
 	_dust(m.global_position + Vector3(bl["pts"][bl["pts"].size() / 2]), 0.3)
 	m.queue_free()
 	_refresh_occupancy()
@@ -5052,6 +5109,8 @@ func _chop(e: Dictionary) -> void:
 	var top := Vector3(e["pos"].x, e["y"] + NATURE_SHAPE[e["key"]][0] * 0.6, e["pos"].y)
 	var from := cam.unproject_position(top) if not cam.is_position_behind(top) else get_viewport().get_visible_rect().size * 0.5
 	_burst(e)
+	if sound:
+		sound.play({"rock": "rock", "bush": "rustle"}.get(e["key"], "chop"))
 	_clear_nature(e)
 	_fly_items(gain, from)
 	_buzz()
@@ -5068,6 +5127,8 @@ var strong_ticks := 0
 
 func _tick() -> void:
 	ticks += 1
+	if sound:
+		sound.play("click", -8.0, 0.04)
 	if haptics and OS.get_name() == "Android" and Time.get_ticks_msec() - _last_tick > 40:
 		_last_tick = Time.get_ticks_msec()
 		Input.vibrate_handheld(8)
@@ -7220,6 +7281,103 @@ func _panel_test() -> void:
 	for k in res:
 		ok = ok and res[k]
 	print("PANELTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+## v0.22: every sound loads; chopping, building, belts, taking, removing and
+## shipping each make their sound; the sea loops; the workshop hum rises with
+## working machines on screen; the Effects/Ambience sliders mute their buses.
+func _sound_test() -> void:
+	for i in range(8):
+		await get_tree().process_frame
+	var res := {}
+	res["all_load"] = sound.streams.size() == sound.NAMES.size()
+	res["sea_loops"] = sound.sea.playing and (sound.streams["sea"] as AudioStreamWAV).loop_mode == AudioStreamWAV.LOOP_FORWARD
+	var hub = _first("hub")
+	var p0: Dictionary = sound.played.duplicate()
+	var near_tree = null
+	var near_rock = null
+	for e in placed:
+		if e["key"] == "tree" and near_tree == null:
+			near_tree = e
+		if e["key"] == "rock" and near_rock == null:
+			near_rock = e
+	_chop(near_tree)
+	_chop(near_rock)
+	res["chop_sounds"] = int(sound.played.get("chop", 0)) > int(p0.get("chop", 0)) and int(sound.played.get("rock", 0)) > int(p0.get("rock", 0))
+	for it in ["wood", "stone", "iron_ingot"]:
+		inv[it] = 200
+	target = Vector3(hub["pos"].x + 3.0, pad_y, hub["pos"].y + 9.0)
+	cur_target = target
+	dist = 16.0
+	for e in placed.duplicate():
+		if e["key"] in PL.NATURE and Vector2(target.x, target.z).distance_to(e["pos"]) < 8.0:
+			_clear_nature(e, false)
+	for i in range(20):
+		await get_tree().process_frame
+	_start_placing("smelter")
+	placer.raw = placer.find_free_near(Vector2(target.x, target.z))
+	placer._update()
+	placer.confirm()
+	placer.cancel()
+	res["place_sound"] = int(sound.played.get("place", 0)) > int(p0.get("place", 0))
+	_start_belt()
+	var fp := _off_belts(Vector2(target.x, target.z) + Vector2(0, -3))
+	belt_tool.draw_between(fp, fp + Vector2(3, 0))
+	if belt_tool.state == 2:
+		print("belt blocked: ", belt_tool.why)
+	belt_tool.build()
+	belt_tool.end()
+	res["belt_sound"] = int(sound.played.get("belt", 0)) > int(p0.get("belt", 0))
+	var kl: Dictionary = placed[placed.size() - 1]
+	factory.state(kl)["out"] = ["iron_ingot"]
+	machine_ui.open(kl)
+	await get_tree().process_frame
+	await _press(machine_ui.slots["out:iron_ingot"][0])
+	res["take_sound"] = int(sound.played.get("take", 0)) > int(p0.get("take", 0))
+	await _press(machine_ui.remove_btn)
+	res["remove_sound"] = int(sound.played.get("remove", 0)) > int(p0.get("remove", 0))
+	res["click_on_tap"] = int(sound.played.get("click", 0)) > int(p0.get("click", 0))
+	goal_i = 0
+	inv["iron_ingot"] = 30
+	_ship()
+	res["ship_horn"] = int(sound.played.get("horn", 0)) > int(p0.get("horn", 0))
+	# the hum rises with working machines on screen
+	factory.free_build = true
+	var o: Vector2 = Vector2(target.x, target.z)
+	var ks := []
+	for i in range(4):
+		var k := _build_placed("smelter", o + Vector2(-3.0 + 2.5 * i, 2.5), 0.0, gy(o.x, o.y), false)
+		ks.append(k)
+	var quiet: float = sound.hum.volume_db
+	for i in range(150):
+		for k in ks:
+			factory.state(k)["in"]["ironsand"] = 6   # keep them busy
+			factory.state(k)["out"].clear()
+		await get_tree().process_frame
+	res["hum_rises"] = sound.hum.volume_db > quiet + 20.0 and sound.hum.volume_db > -30.0
+	if not res["hum_rises"]:
+		var wk := 0
+		for e in placed:
+			if e.has("m") and e["m"]["working"]:
+				wk += 1
+		print("hum ", sound.hum.volume_db, " quiet ", quiet, " working ", wk, " loaded ", loaded)
+	# the sliders: off mutes the bus, on unmutes
+	_toggle_menu()
+	await get_tree().process_frame
+	sfx_slider.value = 0.0
+	var fx_bus := AudioServer.get_bus_index("Effects")
+	res["effects_mute"] = AudioServer.is_bus_mute(fx_bus)
+	sfx_slider.value = 0.8
+	res["effects_back"] = not AudioServer.is_bus_mute(fx_bus) and absf(AudioServer.get_bus_volume_db(fx_bus) - linear_to_db(0.8)) < 0.01
+	amb_slider.value = 0.0
+	res["ambience_mute"] = AudioServer.is_bus_mute(AudioServer.get_bus_index("Ambience"))
+	amb_slider.value = 0.6
+	_toggle_menu()
+	var ok := true
+	for kk in res:
+		ok = ok and res[kk]
+	print("SOUNDTEST ", res, " ", "PASS" if ok else "FAIL")
 	get_tree().quit()
 
 

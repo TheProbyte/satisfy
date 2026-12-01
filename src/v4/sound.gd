@@ -36,7 +36,7 @@ func setup(g) -> void:
 			if n in LOOPS:
 				st.loop_mode = AudioStreamWAV.LOOP_FORWARD
 				st.loop_begin = 0
-				st.loop_end = st.get_length() * st.mix_rate
+				st.loop_end = int(st.get_length() * st.mix_rate)
 			streams[n] = st
 	for i in range(VOICES):
 		var p := AudioStreamPlayer.new()

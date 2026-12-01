@@ -368,6 +368,8 @@ func confirm() -> void:
 		game._clear_many(clear_now)
 		game.remember({"t": "move", "id": old["id"], "pos": old["pos"], "rot": old["rot"], "y": old["y"], "what": "moving the " + game.NAMES.get(old["key"], "thing")})
 		game._move_placed(old, p, r, yy)
+		if game.sound:
+			game.sound.play("place", -6.0)
 		game._changed()
 		return
 	var price := cost.duplicate()
@@ -381,6 +383,8 @@ func confirm() -> void:
 	var built: Dictionary = game._build_placed(k, p, r, yy, true, extra)
 	built["paid"] = price
 	game.remember({"t": "build", "id": built["id"], "what": game.NAMES.get(k, k)})
+	if game.sound:
+		game.sound.play("place", -3.0)
 	game._changed()
 	if again:
 		# keep going: a fresh ghost of the same thing, beside the one just built

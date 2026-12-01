@@ -307,6 +307,8 @@ func build() -> void:
 	game._clear_many(clears.duplicate())
 	var sh: Dictionary = game._build_shaft(a_e, b_e, flip, price)
 	game.remember({"t": "shaft", "id": sh["id"], "what": "Drive Shaft"})
+	if game.sound:
+		game.sound.play("place", -5.0)
 	_discard()
 	_show_knobs(true)
 	game._changed()
