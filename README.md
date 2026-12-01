@@ -9,7 +9,17 @@ more so at high tide. The tide only ever helps, it never floods your builds.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.24 (portrait, and now PC)
+## Current build: v0.25 (portrait, and PC)
+
+**Feels like a PC game.**
+- **Placing follows the mouse:** pick a building and its ghost follows your cursor; a click builds
+  it (and you keep placing until Esc or a right-click). R still turns it.
+- **Hover:** point at a building and it gets an outline and a little tooltip with its name and
+  whether it's working, waiting, full or off.
+- **Zoom toward the mouse:** the wheel zooms in on whatever is under the cursor.
+- **Settings (PC):** a **UI size** (Small / Normal / Large) and a **Controls** list.
+
+## v0.24 (portrait, and now PC)
 
 **Tidewater on a PC.** Every release now also has **tidewater-windows.exe** and
 **tidewater-linux.x86_64** (one file each) beside the APK. On a PC it opens as a landscape window

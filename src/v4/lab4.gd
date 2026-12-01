@@ -1590,6 +1590,7 @@ func _load_settings() -> void:
 		haptics = bool(cf.get_value("ui", "haptics", true))
 		goal_collapsed = bool(cf.get_value("ui", "goal_folded", false))
 		text_scale = TEXT_LARGE if bool(cf.get_value("ui", "large_text", false)) else 1.0
+		ui_size = float(cf.get_value("ui", "ui_size", 1.0))
 		if sound:
 			sound.sfx_vol = float(cf.get_value("sound", "effects", 0.8))
 			sound.amb_vol = float(cf.get_value("sound", "ambience", 0.6))
@@ -1614,6 +1615,7 @@ func _save_settings() -> void:
 	cf.set_value("ui", "haptics", haptics)
 	cf.set_value("ui", "goal_folded", goal_collapsed)
 	cf.set_value("ui", "large_text", text_scale != 1.0)
+	cf.set_value("ui", "ui_size", ui_size)
 	if sound:
 		cf.set_value("sound", "effects", sound.sfx_vol)
 		cf.set_value("sound", "ambience", sound.amb_vol)
@@ -1666,6 +1668,9 @@ var amb_slider: HSlider
 # ---------------------------------------------------------------------------
 var desktop := false
 var phone_only := []         # settings that only mean something on a phone
+var ui_size := 1.0           # PC: Small 0.85, Normal 1, Large 1.2 (Settings)
+var ui_size_row: HBoxContainer
+var controls_box: VBoxContainer
 var _rclick := Vector2(-1, -1)
 var _rmoved := 0.0
 const WIDE_BAR := 400.0
@@ -1681,6 +1686,11 @@ func _setup_desktop() -> void:
 	win.size_changed.connect(_desktop_scale)
 	for c in phone_only:
 		(c as Control).visible = false
+	ui_size_row.visible = true
+	controls_box.visible = true
+	for b in ui_size_row.get_children():
+		if b is Button:
+			(b as Button).set_pressed_no_signal(absf(float(b.get_meta("val")) - ui_size) < 0.01)
 	haptics = false
 	corner_r = 0.0          # a monitor's corners are square
 	corner_src = "manual"
@@ -1692,7 +1702,7 @@ func _setup_desktop() -> void:
 func _desktop_scale() -> void:
 	var vs := Vector2(get_window().size)
 	var auto := minf(vs.x / 360.0, vs.y / 640.0)
-	get_tree().root.content_scale_factor = maxf(1.0, 1.25 / maxf(auto, 0.01))
+	get_tree().root.content_scale_factor = maxf(1.0, 1.25 / maxf(auto, 0.01)) * ui_size
 	_layout.call_deferred()
 
 
@@ -1826,12 +1836,75 @@ func _desktop_input(ev: InputEvent) -> bool:
 			escape()
 		return false
 	if ev is InputEventMouseMotion:
+		if ev.button_mask == 0:
+			_desktop_hover(ev.position)
 		if ev.button_mask & MOUSE_BUTTON_MASK_RIGHT:
 			_rmoved += ev.relative.length()
 		if ev.button_mask & MOUSE_BUTTON_MASK_MIDDLE:
 			target += _pan_by(ev.relative)   # pans even while placing
 			return true
 	return false
+
+
+## Mouse over the world (no button held): the ghost follows it while placing;
+## otherwise the building under it gets an outline and a little tooltip.
+var hover_tip: Label
+var hover_ring: MeshInstance3D
+var hover_e = null
+
+
+func _desktop_hover(pos: Vector2) -> void:
+	if placer != null and placer.active and placer.editing == null:
+		var hit := _screen_to_ground(pos)
+		placer.raw = Vector2(hit.x, hit.z)
+		placer._update()
+		_set_hover(null, pos)
+		return
+	if _active_tool() != null or drawer_open != "":
+		_set_hover(null, pos)
+		return
+	var e = _placed_at(pos)
+	if e != null and e["key"] in PL.NATURE:
+		e = null
+	_set_hover(e, pos)
+
+
+func _set_hover(e, pos: Vector2) -> void:
+	if hover_tip == null:
+		hover_tip = _t("strong")
+		_pill(hover_tip)
+		hover_tip.visible = false
+		ui.add_child(hover_tip)
+		hover_ring = MeshInstance3D.new()
+		hover_ring.mesh = PlaneMesh.new()
+		var m := ShaderMaterial.new()
+		var sh := Shader.new()
+		sh.code = PL.OUTLINE_SHADER
+		m.shader = sh
+		m.set_shader_parameter("tint", Color("#ffffff"))
+		hover_ring.material_override = m
+		hover_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		hover_ring.visible = false
+		world.add_child(hover_ring)
+	hover_e = e
+	if e == null:
+		hover_tip.visible = false
+		hover_ring.visible = false
+		return
+	var txt: String = NAMES.get(e["key"], e["key"].capitalize())
+	if factory.is_machine(e):
+		txt += "  ·  " + {"working": "Working", "waiting": "Waiting", "full": "Full", "off": "Off"}.get(factory.state_of(e), "Idle")
+	hover_tip.text = txt
+	hover_tip.visible = true
+	hover_tip.reset_size()
+	var vs := get_viewport().get_visible_rect().size
+	hover_tip.position = Vector2(clampf(pos.x + 16.0, 4.0, vs.x - hover_tip.size.x - 4.0), clampf(pos.y + 18.0, 4.0, vs.y - hover_tip.size.y - 4.0))
+	var f: Array = PL.FOOT[e["key"]]
+	(hover_ring.mesh as PlaneMesh).size = f[0] + Vector2(0.3, 0.3)
+	(hover_ring.material_override as ShaderMaterial).set_shader_parameter("half_size", f[0] * 0.5 + Vector2(0.07, 0.07))
+	hover_ring.position = Vector3(e["pos"].x, e["y"] + 0.04, e["pos"].y)
+	hover_ring.rotation = Vector3(0, -e["rot"], 0)
+	hover_ring.visible = true
 
 
 ## WASD / arrows pan, Q and E turn (held keys, each frame).
@@ -2114,6 +2187,37 @@ func _build_ui() -> void:
 		_save_settings()
 		_apply_text_scale())
 	mv.add_child(text_btn)
+	ui_size_row = HBoxContainer.new()
+	ui_size_row.add_theme_constant_override("separation", 6)
+	var ul: Label = _t("body", "UI size")
+	ul.custom_minimum_size = Vector2(60, 0)
+	ui_size_row.add_child(ul)
+	for opt in [["Small", 0.85], ["Normal", 1.0], ["Large", 1.2]]:
+		var ub: Button = _menu_button(opt[0], TEAL, Color("#eef3f1"))
+		ub.custom_minimum_size = Vector2(0, 30)
+		ub.toggle_mode = true
+		ub.add_theme_stylebox_override("pressed", _soft(Color("#bfe6dc"), 12, 1))
+		var val: float = opt[1]
+		ub.pressed.connect(func():
+			ui_size = val
+			_save_settings()
+			_desktop_scale()
+			for b2 in ui_size_row.get_children():
+				if b2 is Button:
+					(b2 as Button).set_pressed_no_signal(b2 == ub))
+		ub.set_meta("val", val)
+		ui_size_row.add_child(ub)
+	ui_size_row.visible = false
+	mv.add_child(ui_size_row)
+	controls_box = VBoxContainer.new()
+	controls_box.add_theme_constant_override("separation", 2)
+	controls_box.add_child(_t("head", "Controls"))
+	for line in ["Left-drag: move the view", "Right-drag: turn  ·  Wheel: zoom", "Middle-drag or WASD: move  ·  Q / E: turn",
+			"1-5: build drawers  ·  R: rotate  ·  Enter: build", "Esc or right-click: cancel / close", "Delete: remove  ·  Ctrl+Z: undo  ·  Tab: stores", "F11: full screen"]:
+		var cl: Label = _t("small", line)
+		controls_box.add_child(cl)
+	controls_box.visible = false
+	mv.add_child(controls_box)
 	for pair in [["Effects", "sfx"], ["Ambience", "amb"]]:
 		var vrow := HBoxContainer.new()
 		vrow.add_theme_constant_override("separation", 8)
@@ -6101,10 +6205,14 @@ func _unhandled_input(ev: InputEvent) -> void:
 			target += d
 			pan_vel = pan_vel.lerp(d / maxf(get_process_delta_time(), 0.008), 0.35)
 	elif ev is InputEventMouseButton and ev.pressed:
-		if ev.button_index == MOUSE_BUTTON_WHEEL_UP:
-			dist *= 0.9
-		elif ev.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			dist *= 1.1
+		if ev.button_index == MOUSE_BUTTON_WHEEL_UP or ev.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			var f := 0.9 if ev.button_index == MOUSE_BUTTON_WHEEL_UP else 1.1
+			var d0 := dist
+			dist = clampf(dist * f, 6.0, MAX_DIST)
+			if desktop and absf(dist - d0) > 0.001:
+				var hp := _screen_to_ground(ev.position)
+				var k := 1.0 - dist / d0
+				target += Vector3(hp.x - target.x, 0.0, hp.z - target.z) * k
 	elif ev is InputEventMouseMotion and (ev.button_mask & MOUSE_BUTTON_MASK_RIGHT):
 		yaw -= ev.relative.x * 0.01
 
@@ -7687,6 +7795,55 @@ func _desktop_test() -> void:
 		await get_tree().process_frame
 	await _key(KEY_W, false)
 	res["w_pans"] = target.distance_to(t1) > 0.3
+	# the mouse over a building: an outline and a tooltip (events are in window pixels)
+	target = Vector3(kl["pos"].x, pad_y, kl["pos"].y)
+	cur_target = target
+	for i in range(40):
+		await get_tree().process_frame
+	var xf := get_viewport().get_final_transform()
+	var sp_k := cam.unproject_position(Vector3(kl["pos"].x, kl["y"] + 0.4, kl["pos"].y))
+	var hv := InputEventMouseMotion.new()
+	hv.position = xf * sp_k
+	hv.button_mask = 0
+	Input.parse_input_event(hv)
+	await get_tree().process_frame
+	res["hover_tip"] = hover_tip != null and hover_tip.visible and hover_tip.text.begins_with("Stone Kiln") and hover_ring.visible
+	await _snap("desktop_hover")
+	# placing: the ghost follows the mouse, and a click builds it
+	_start_placing("lamp")
+	var spot2: Vector2 = placer.find_free_near(Vector2(target.x, target.z) + Vector2(2.0, 1.0))
+	var s2 := cam.unproject_position(Vector3(spot2.x, gy(spot2.x, spot2.y), spot2.y))
+	var hv2 := InputEventMouseMotion.new()
+	hv2.position = xf * s2
+	hv2.button_mask = 0
+	Input.parse_input_event(hv2)
+	await get_tree().process_frame
+	res["ghost_follows_mouse"] = placer.raw.distance_to(spot2) < 0.3
+	var n1 := placed.size()
+	await _touch_ev(0, s2, true)
+	await _touch_ev(0, s2, false)
+	res["click_builds"] = placed.size() == n1 + 1
+	placer.cancel()
+	# the wheel zooms toward the mouse: the point under it stays put
+	var off := vs * Vector2(0.3, 0.6)
+	var g0 := _screen_to_ground(off)
+	var wh := InputEventMouseButton.new()
+	wh.button_index = MOUSE_BUTTON_WHEEL_UP
+	wh.position = xf * off
+	wh.pressed = true
+	Input.parse_input_event(wh)
+	for i in range(60):
+		await get_tree().process_frame
+	var g1 := _screen_to_ground(off)
+	res["zoom_to_cursor"] = Vector2(g0.x, g0.z).distance_to(Vector2(g1.x, g1.z)) < 0.6
+	# UI size: Large scales the UI up
+	var f0 := get_tree().root.content_scale_factor
+	ui_size = 1.2
+	_desktop_scale()
+	res["ui_size_large"] = get_tree().root.content_scale_factor > f0 * 1.1
+	ui_size = 1.0
+	_desktop_scale()
+	res["controls_listed"] = controls_box.visible and ui_size_row.visible
 	# PC wording
 	res["says_click"] = say("Tap it again to chop") == "Click it again to chop" and say("Lift your finger to check it") == "Let go to check it"
 	# a narrow window goes back to the phone layout

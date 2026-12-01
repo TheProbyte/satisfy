@@ -749,6 +749,8 @@ func touch_up(screen: Vector2) -> void:
 		var hit: Vector3 = game._screen_to_ground(screen)
 		raw = Vector2(hit.x, hit.z)
 		_update()
+		if game.desktop and editing == null:
+			confirm()   # on a PC the ghost follows the mouse, so a click builds it
 
 
 func _process(_dt: float) -> void:
