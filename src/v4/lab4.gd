@@ -111,7 +111,7 @@ func _ready() -> void:
 	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "paneltest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
 		if _args.has(f):
 			starter = true
-	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest")
+	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest")
 	if _args.has("newislandtest"):
 		no_save = false
 		save_path = "user://test_island2.json"
@@ -186,6 +186,7 @@ func _ready() -> void:
 	machine_ui = preload("res://src/v4/machine_ui.gd").new()
 	add_child(machine_ui)
 	machine_ui.setup(self)
+	_build_place_arrow()
 	_build_bubble()
 	_build_info_sheet()
 	_set_progress(0.95, "Warming up")
@@ -264,6 +265,9 @@ func _ready() -> void:
 	if _args.has("fold"):
 		goal_collapsed = true
 		_refresh_goal()
+	if _args.has("largetext"):
+		text_scale = TEXT_LARGE
+		_apply_text_scale()
 	if _args.has("bubble"):
 		var be = _first(_args["bubble"])
 		if be != null:
@@ -322,6 +326,8 @@ func _ready() -> void:
 		_power_test()
 	if _args.has("paneltest"):
 		_panel_test()
+	if _args.has("edgetest"):
+		_edge_test()
 	if _args.has("powershot"):
 		_power_shot()
 	if _args.has("econtest"):
@@ -693,6 +699,7 @@ func _place_content() -> void:
 		from_save = await _load_game()
 		if not from_save:
 			_fresh_start()
+		_refresh_new_dots()
 	if not from_save:
 		_set_progress(0.45, "Planting the forest")
 		var tn := Time.get_ticks_msec()
@@ -993,6 +1000,11 @@ func _process(dt: float) -> void:
 	_animate(dt)
 	_update_life(dt)
 	_update_puffs(dt)
+	_update_place_arrow(dt)
+	if unlock_card != null:
+		_unlock_t -= dt
+		if _unlock_t <= 0.0:
+			_hide_unlocked()
 	_update_rain()
 	for th in thumbs:
 		if is_instance_valid(th):
@@ -1000,7 +1012,7 @@ func _process(dt: float) -> void:
 	if _confirm_new > 0.0:
 		_confirm_new -= dt
 		if _confirm_new <= 0.0 and new_btn:
-			new_btn.text = "Start a new island"
+			new_btn.text = "Start over"
 	if toast_t > 0.0:
 		toast_t -= dt
 		toast.modulate.a = clampf(toast_t / 0.4, 0.0, 1.0)
@@ -1546,6 +1558,11 @@ func _load_settings() -> void:
 		corner_manual = float(cf.get_value("ui", "corner", -1.0))
 		haptics = bool(cf.get_value("ui", "haptics", true))
 		goal_collapsed = bool(cf.get_value("ui", "goal_folded", false))
+		text_scale = TEXT_LARGE if bool(cf.get_value("ui", "large_text", false)) else 1.0
+		if text_scale != 1.0:
+			_apply_text_scale()
+		if text_btn:
+			text_btn.set_pressed_no_signal(text_scale != 1.0)
 		_refresh_goal()
 		if haptics_btn:
 			haptics_btn.set_pressed_no_signal(haptics)
@@ -1558,6 +1575,7 @@ func _save_settings() -> void:
 	cf.set_value("ui", "corner", corner_manual)
 	cf.set_value("ui", "haptics", haptics)
 	cf.set_value("ui", "goal_folded", goal_collapsed)
+	cf.set_value("ui", "large_text", text_scale != 1.0)
 	cf.save(settings_path)
 
 
@@ -1596,6 +1614,24 @@ const TS := {
 }
 
 
+## Text size (Settings): every label and button text is its base size times this.
+var text_scale := 1.0
+const TEXT_LARGE := 1.15
+var text_btn: CheckButton
+
+
+func _apply_text_scale() -> void:
+	var stack: Array = [ui]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		stack.append_array(n.get_children())
+		if n is Control and n.has_meta("fs0"):
+			(n as Control).add_theme_font_size_override("font_size", int(round(int(n.get_meta("fs0")) * text_scale)))
+	_layout()
+	if goal_card:
+		_refresh_goal()
+
+
 func _t(style: String, text: String = "") -> Label:
 	var d: Array = TS[style]
 	return _label(text, d[0], d[1], d[2])
@@ -1604,7 +1640,8 @@ func _t(style: String, text: String = "") -> Label:
 ## Text on hand-styled buttons: the same font, size and colours everywhere.
 func _btn_text(b: Button, col: Color = TEAL, size: int = 12) -> void:
 	b.add_theme_font_override("font", font_b)
-	b.add_theme_font_size_override("font_size", size)
+	b.set_meta("fs0", size)
+	b.add_theme_font_size_override("font_size", int(round(size * text_scale)))
 	for k in ["font_color", "font_pressed_color", "font_hover_color", "font_hover_pressed_color", "font_focus_color"]:
 		b.add_theme_color_override(k, col)
 
@@ -1613,7 +1650,8 @@ func _label(text: String, size: int = 12, col: Color = Color("#3d4a52"), bold: b
 	var l := Label.new()
 	l.text = text
 	l.add_theme_font_override("font", font_b if bold else font_m)
-	l.add_theme_font_size_override("font_size", size)
+	l.set_meta("fs0", size)
+	l.add_theme_font_size_override("font_size", int(round(size * text_scale)))
 	l.add_theme_color_override("font_color", col)
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return l
@@ -1718,6 +1756,7 @@ func _build_ui() -> void:
 	menu_panel.offset_left = -246
 	menu_panel.offset_right = -EDGE
 	menu_panel.offset_top = EDGE + 70
+	menu_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN   # wider content grows leftwards, never off the screen
 	menu_panel.visible = false
 	ui.add_child(menu_panel)
 	menu_scroll = ScrollContainer.new()
@@ -1729,7 +1768,7 @@ func _build_ui() -> void:
 	mv.add_child(_t("title", "Settings"))
 	mv.add_child(_t("small", "Tidewater " + str(ProjectSettings.get_setting("application/config/version", ""))))
 	new_btn = Button.new()
-	new_btn.text = "Start a new island"
+	new_btn.text = "Start over"
 	new_btn.focus_mode = Control.FOCUS_NONE
 	_btn_text(new_btn, Color("#b0564e"))
 	for st in ["normal", "hover", "pressed"]:
@@ -1820,6 +1859,16 @@ func _build_ui() -> void:
 		if on:
 			_buzz(30))
 	mv.add_child(haptics_btn)
+	text_btn = CheckButton.new()
+	text_btn.text = "Larger text"
+	text_btn.focus_mode = Control.FOCUS_NONE
+	_btn_text(text_btn)
+	text_btn.button_pressed = text_scale != 1.0
+	text_btn.toggled.connect(func(on: bool):
+		text_scale = TEXT_LARGE if on else 1.0
+		_save_settings()
+		_apply_text_scale())
+	mv.add_child(text_btn)
 
 	# perspective slider (lower right, above the dock)
 	var sc := VBoxContainer.new()
@@ -1918,6 +1967,16 @@ func _build_ui() -> void:
 		b2.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		b2.gui_input.connect(_dock_gui.bind(cat))
 		col2.add_child(b2)
+		var dot := Control.new()
+		dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		dot.size = Vector2(12, 12)
+		dot.position = Vector2(34, 0)
+		dot.draw.connect(func():
+			dot.draw_circle(Vector2(6, 6), 6.0, Color.WHITE)
+			dot.draw_circle(Vector2(6, 6), 4.5, Color("#e07a4f")))
+		dot.visible = false
+		b2.add_child(dot)
+		b2.set_meta("new_dot", dot)
 		var l := _t("caption", cat.capitalize())
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		col2.add_child(l)
@@ -2192,7 +2251,11 @@ func _ship() -> void:
 				var f: Array = PL.FOOT[e["key"]]
 				P4.socket_knobs(e["inner"], [PL.SOCKETS[e["key"]][0]], f[1], SHAFT_H)
 	goal_i += 1
-	_toast("%s shipped! Unlocked: %s" % [g["name"], g["say"]])
+	for k in g["unlocks"]:
+		if not str(k).begins_with("recipe:"):
+			new_keys[k] = true
+	_refresh_new_dots()
+	_show_unlocked(g)
 	_buzz(40)
 	_sail_boat()
 	_goal_dirty = true
@@ -2574,13 +2637,14 @@ func _toggle_menu() -> void:
 	_close_overlays("menu")
 	menu_panel.visible = not was
 	if menu_panel.visible:
+		menu_panel.move_to_front()   # above the view-tilt slider
 		# fit between the top panels and the bottom bar (scrolls on short screens)
 		var vs := get_viewport().get_visible_rect().size
 		var room := vs.y - (top_panels_bottom() + 8.0) - bar_top - 16.0
 		var want: float = (menu_scroll.get_child(0) as Control).get_combined_minimum_size().y
 		menu_scroll.custom_minimum_size = Vector2(220, minf(want, room))
 	_confirm_new = 0.0
-	new_btn.text = "Start a new island"
+	new_btn.text = "Start over"
 
 
 ## The tide gauge: a little glass of sea, and an arrow for rising or falling.
@@ -2898,6 +2962,22 @@ func _card(card: Array) -> Control:
 		v.add_child(cr)
 		b.set_meta("costs", labels)
 		_update_card_costs(b)
+	if new_keys.has(key):
+		var badge: Label = _t("caption", "NEW")
+		badge.add_theme_color_override("font_color", Color.WHITE)
+		var bsb := _soft(Color("#e07a4f"), 7, 0)
+		bsb.content_margin_left = 5
+		bsb.content_margin_right = 5
+		bsb.content_margin_top = 1
+		bsb.content_margin_bottom = 1
+		badge.add_theme_stylebox_override("normal", bsb)
+		badge.position = Vector2(60, 4)
+		badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		b.add_child(badge)
+		b.pressed.connect(func():
+			new_keys.erase(key)
+			_refresh_new_dots()
+			_changed())
 	if key == "belt":
 		b.pressed.connect(_start_belt)
 	elif key == "shaft":
@@ -2905,6 +2985,96 @@ func _card(card: Array) -> Control:
 	elif key != "":
 		b.pressed.connect(_start_placing.bind(key))
 	return b
+
+
+# ---------------------------------------------------------------------------
+# What a shipment unlocked: a card under the top panels, and NEW on the drawers
+# ---------------------------------------------------------------------------
+var new_keys := {}         # buildings unlocked but not picked from a drawer yet
+var unlock_card: PanelContainer
+var _unlock_t := 0.0
+
+
+func _refresh_new_dots() -> void:
+	for cat in dock_buttons:
+		var any := false
+		for card in CATALOG[cat]:
+			any = any or new_keys.has(card[0])
+		var dot = dock_buttons[cat].get_meta("new_dot", null)
+		if dot != null:
+			dot.visible = any
+
+
+func _show_unlocked(g: Dictionary) -> void:
+	if unlock_card != null:
+		unlock_card.queue_free()
+	unlock_card = PanelContainer.new()
+	var sb := _soft(Color(1, 1, 1, 0.97), 18, 8)
+	sb.set_content_margin_all(14)
+	unlock_card.add_theme_stylebox_override("panel", sb)
+	unlock_card.anchor_left = 0.5
+	unlock_card.anchor_right = 0.5
+	unlock_card.offset_left = -150
+	unlock_card.offset_right = 150
+	unlock_card.offset_top = top_panels_bottom() + 10.0
+	unlock_card.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	unlock_card.add_child(v)
+	var head := HBoxContainer.new()
+	head.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tl: Label = _t("title", "%s shipped!" % g["name"])
+	tl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(tl)
+	head.add_child(_round_button(30, placer._ic_x, _hide_unlocked))
+	v.add_child(head)
+	v.add_child(_t("caption", "NEW TO BUILD" if not g["unlocks"].is_empty() else "THANK YOU"))
+	for k in g["unlocks"]:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 8)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var dot := Control.new()
+		dot.custom_minimum_size = Vector2(8, 8)
+		dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		dot.draw.connect(func(): dot.draw_circle(Vector2(4, 4), 4.0, Color("#5fb8ad")))
+		row.add_child(dot)
+		var where := ""
+		var nm := ""
+		match str(k):
+			"recipe:wire":
+				nm = "Copper wire"
+				where = "the Press Works makes it from copper ingots"
+			"recipe:bricks":
+				nm = "Bricks"
+				where = "the Stone Kiln fires them from clay"
+			_:
+				nm = NAMES.get(k, {"shaft": "Drive Shaft", "belt": "Conveyor"}.get(k, str(k).capitalize()))
+				for cat in CATALOG:
+					for card in CATALOG[cat]:
+						if card[0] == k:
+							where = "in " + cat.capitalize()
+		var t: Label = _t("body", nm)
+		row.add_child(t)
+		var w: Label = _t("small", where)
+		w.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		w.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		row.add_child(w)
+		v.add_child(row)
+	if g["unlocks"].is_empty():
+		v.add_child(_t("small", "More is on its way in the next update."))
+	unlock_card.gui_input.connect(func(ev):
+		if ev is InputEventScreenTouch and not ev.pressed:
+			_hide_unlocked())
+	ui.add_child(unlock_card)
+	_unlock_t = 9.0
+
+
+func _hide_unlocked() -> void:
+	if unlock_card != null:
+		unlock_card.queue_free()
+		unlock_card = null
 
 
 func _update_card_costs(b: Control) -> void:
@@ -3217,7 +3387,7 @@ func _save_game() -> void:
 		return
 	_save_t = -1.0
 	var d := {"save": SAVE_VERSION, "map": IL.MAP_VERSION, "next_id": _next_id, "next_belt": _next_belt_id,
-		"inv": inv, "goal": goal_i, "tier": goal_i, "unlocked": factory.unlocked.keys(),
+		"inv": inv, "goal": goal_i, "tier": goal_i, "unlocked": factory.unlocked.keys(), "new": new_keys.keys(),
 		"cam": [target.x, target.z, yaw, dist, view], "time": time_i, "sky": weather_i,
 		"placed": [], "belts": [], "next_shaft": _next_shaft_id,
 		"shafts": shafts.map(func(sh): return {"id": sh["id"], "a": sh["a"], "b": sh["b"], "f": sh["flip"], "paid": sh.get("paid", {})})}
@@ -3287,6 +3457,10 @@ func _load_game_inner() -> bool:
 	if typeof(d.get("unlocked")) == TYPE_ARRAY:
 		for k in d["unlocked"]:
 			factory.unlocked[str(k)] = true
+	if typeof(d.get("new")) == TYPE_ARRAY:
+		for k in d["new"]:
+			if PL.FOOT.has(str(k)) or str(k) in ["belt", "shaft"]:
+				new_keys[str(k)] = true
 	for gi in range(clampi(int(d.get("tier", 0)), 0, GOALS.size())):
 		for k in GOALS[gi]["unlocks"]:
 			factory.unlocked[k] = true
@@ -3930,6 +4104,8 @@ func _select_text() -> void:
 ## Opening a panel (or starting a tool) closes the others: the drawer, the
 ## settings sheet, the stores grid and the info sheet.
 func _close_overlays(keep: String = "") -> void:
+	if keep != "unlock":
+		_hide_unlocked()
 	if keep != "drawer" and drawer_open != "":
 		_close_drawer()
 	if keep != "menu" and menu_panel != null:
@@ -4539,30 +4715,188 @@ func _start_placing(key: String) -> void:
 	_close_drawer()
 	_placing_changed(true)
 	placer.begin(key)
+	# the view never moves by itself: the ghost goes to the right spot only if it's
+	# on screen; otherwise an arrow at the edge points the way (tap it to go there)
+	place_spot = null
+	var centre: Vector2 = placer.raw
 	if key == "tidemill":
 		var spot = _shore_spot(Vector2(target.x, target.z))
 		if spot != null:
-			placer.raw = spot[0]
-			placer.raw_rot = spot[1]
+			place_spot = spot
+			if placer.on_screen(spot[0]):
+				placer.raw = spot[0]
+				placer.raw_rot = spot[1]
+			else:
+				placer.raw = centre
+				placer.raw_rot = 0.0
 			placer._update()
-			target = Vector3(spot[0].x, pad_y, spot[0].y)
 	if key == "miner":
-		# drills only go on nodes: start on the nearest free one and glide the view there
-		var here := Vector2(target.x, target.z)
-		var wanted: Array = GOALS[goal_i].get("ores", []) if goal_i < GOALS.size() else []
-		var best = null
-		for pass_i in range(2):   # first what the current shipment needs, then anything
-			for nd in nodes:
-				if _node_drilled(nd) or (pass_i == 0 and not (nd["type"] in wanted)):
-					continue
-				if best == null or here.distance_to(nd["pos"]) < here.distance_to(best["pos"]):
-					best = nd
-			if best != null:
-				break
+		var best = _nearest_free_node(Vector2(target.x, target.z))
 		if best != null:
-			placer.raw = best["pos"]
-			placer._update()
-			target = Vector3(best["pos"].x, pad_y, best["pos"].y)
+			place_spot = [best["pos"], 0.0]
+			if placer.on_screen(best["pos"]):
+				placer.raw = best["pos"]
+				placer._update()
+	_arrow_t = 0.0
+
+
+## The nearest undrilled node: first ones the current shipment needs, then any.
+func _nearest_free_node(here: Vector2) -> Variant:
+	var wanted: Array = GOALS[goal_i].get("ores", []) if goal_i < GOALS.size() else []
+	var best = null
+	for pass_i in range(2):
+		for nd in nodes:
+			if _node_drilled(nd) or (pass_i == 0 and not (nd["type"] in wanted)):
+				continue
+			if best == null or here.distance_to(nd["pos"]) < here.distance_to(best["pos"]):
+				best = nd
+		if best != null:
+			break
+	return best
+
+
+# ---------------------------------------------------------------------------
+# The edge arrow: while placing a drill or Tide Mill whose spot is off screen
+# ---------------------------------------------------------------------------
+var place_arrow: Button
+var place_arrow_lbl: Label
+var place_spot = null      # [Vector2 pos, rot] the arrow points at, or null
+var _arrow_t := 0.0
+var _arrow_ang := 0.0
+
+
+func _build_place_arrow() -> void:
+	place_arrow = Button.new()
+	place_arrow.focus_mode = Control.FOCUS_NONE
+	for st in ["normal", "hover", "pressed"]:
+		var sb := _soft(Color(1, 1, 1, 0.94) if st != "pressed" else Color("#dff3ef"), 18, 4)
+		sb.content_margin_left = 8
+		sb.content_margin_right = 12
+		sb.content_margin_top = 5
+		sb.content_margin_bottom = 5
+		place_arrow.add_theme_stylebox_override(st, sb)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 5)
+	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.position = Vector2(7, 5)
+	place_arrow.add_child(h)
+	place_arrow.set_meta("row", h)
+	var ic := Control.new()
+	ic.custom_minimum_size = Vector2(22, 22)
+	ic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ic.draw.connect(func():
+		var c := Vector2(11, 11)
+		ic.draw_circle(c, 11.0, Color("#5fb8ad"))
+		var d := Vector2.from_angle(_arrow_ang)
+		var n := Vector2(-d.y, d.x)
+		ic.draw_colored_polygon(PackedVector2Array([c + d * 7.0, c - d * 4.0 + n * 5.0, c - d * 1.5, c - d * 4.0 - n * 5.0]), Color.WHITE))
+	h.add_child(ic)
+	place_arrow_lbl = _t("strong")
+	h.add_child(place_arrow_lbl)
+	place_arrow.set_meta("icon", ic)
+	place_arrow.button_down.connect(_tick)
+	place_arrow.pressed.connect(_go_to_spot)
+	place_arrow.visible = false
+	ui.add_child(place_arrow)
+
+
+## Tapping the arrow: glide there and put the ghost on the spot (you asked to go).
+func _go_to_spot() -> void:
+	if place_spot == null or not placer.active:
+		return
+	var p: Vector2 = place_spot[0]
+	target = Vector3(p.x, pad_y, p.y)
+	placer.raw = p
+	if placer.key == "tidemill":
+		placer.raw_rot = place_spot[1]
+	placer._update()
+	place_arrow.visible = false
+
+
+func _update_place_arrow(dt: float) -> void:
+	if place_arrow == null:
+		return
+	var want: bool = placer.active and placer.editing == null and placer.key in ["miner", "tidemill"]
+	if not want:
+		place_arrow.visible = false
+		return
+	_arrow_t -= dt
+	if _arrow_t <= 0.0 and placer.key == "miner":
+		_arrow_t = 0.4
+		var best = _nearest_free_node(Vector2(cur_target.x, cur_target.z))
+		place_spot = [best["pos"], 0.0] if best != null else null
+	var done: bool = placer.geo_ok and (placer.key != "miner" or placer.drill_node != null)
+	if place_spot == null or done or placer.on_screen(place_spot[0]):
+		place_arrow.visible = false
+		return
+	var p: Vector2 = place_spot[0]
+	var vs := get_viewport().get_visible_rect().size
+	var top := top_panels_bottom() + 16.0
+	var bottom := vs.y - bar_top - 80.0
+	var c := Vector2(vs.x * 0.5, (top + bottom) * 0.5)
+	var p3 := Vector3(p.x, gy(p.x, p.y), p.y)
+	var d: Vector2
+	if not cam.is_position_behind(p3):
+		d = cam.unproject_position(p3) - c
+	else:
+		var b: Basis = cam.global_transform.basis
+		var rel := Vector2(p.x - cur_target.x, p.y - cur_target.z)
+		d = Vector2(rel.dot(Vector2(b.x.x, b.x.z).normalized()), -rel.dot(Vector2(-b.z.x, -b.z.z).normalized()))
+	if d.length() < 1.0:
+		place_arrow.visible = false
+		return
+	d = d.normalized()
+	_arrow_ang = d.angle()
+	place_arrow_lbl.text = (IL.NODE_NAMES[_node_type_at(p)] if placer.key == "miner" else "Shore")
+	place_arrow.visible = true
+	# a Button doesn't grow to fit its children: size it from the row inside
+	var row: HBoxContainer = place_arrow.get_meta("row")
+	place_arrow.custom_minimum_size = row.get_combined_minimum_size() + Vector2(19, 10)
+	place_arrow.reset_size()
+	var half := place_arrow.custom_minimum_size * 0.5
+	var hw := vs.x * 0.5 - 16.0 - half.x
+	var hh := (bottom - top) * 0.5 - half.y
+	var k := minf(hw / maxf(absf(d.x), 0.001), hh / maxf(absf(d.y), 0.001))
+	place_arrow.position = c + d * k - half
+	(place_arrow.get_meta("icon") as Control).queue_redraw()
+
+
+func _node_type_at(p: Vector2) -> String:
+	for nd in nodes:
+		if (nd["pos"] as Vector2).distance_to(p) < 0.3:
+			return nd["type"]
+	return "ironsand"
+
+
+## "Needs ... more", and where to find it: in your machines, or (stone) a drill.
+func short_text(miss: Dictionary) -> String:
+	var t: String = "Needs " + factory.cost_text(miss) + " more"
+	var held := []
+	for it in miss:
+		var n: int = factory.held_in_machines(it)
+		if n > 0:
+			held.append("%d %s" % [n, ITEMS[it][0].to_lower()])
+	if not held.is_empty():
+		t += ". Your machines hold " + ", ".join(held) + ": tap one to take"
+	elif miss.has("stone"):
+		t += ". A Pump Drill on a stone node digs it for good"
+	return t
+
+
+## Items in `cost` that building would take from the current shipment's needs.
+func shipment_eats(cost: Dictionary) -> Array:
+	var out := []
+	if goal_i >= GOALS.size():
+		return out
+	var ship: Dictionary = GOALS[goal_i]["ship"]
+	for it in cost:
+		if ship.has(it) and int(inv.get(it, 0)) - int(cost[it]) < int(ship[it]):
+			out.append(it)
+	return out
+
+
+func goal_name() -> String:
+	return GOALS[goal_i]["name"] if goal_i < GOALS.size() else ""
 
 
 ## The nearest shore spot (and turn) where a Tide Mill fits: [pos, rot] or null.
@@ -4594,7 +4928,7 @@ func _shore_spot(from: Vector2) -> Variant:
 		placer.raw = c[0]
 		placer.raw_rot = c[1]
 		placer._update()
-		if placer.state != placer.BLOCKED or placer.block_why.begins_with("Needs"):
+		if placer.geo_ok:
 			found = [placer.pos, placer.rot]
 			break
 	if mine:
@@ -4769,6 +5103,14 @@ func _unhandled_input(ev: InputEvent) -> void:
 			dist *= 1.1
 	elif ev is InputEventMouseMotion and (ev.button_mask & MOUSE_BUTTON_MASK_RIGHT):
 		yaw -= ev.relative.x * 0.01
+
+
+## A screenshot mid-test (--snaps=DIR), without quitting.
+func _snap(name: String) -> void:
+	if not _args.has("snaps"):
+		return
+	await RenderingServer.frame_post_draw
+	get_viewport().get_texture().get_image().save_png(_args["snaps"] + "/" + name + ".png")
 
 
 func _shot(after: float, path: String) -> void:
@@ -6245,6 +6587,128 @@ func _panel_test() -> void:
 	get_tree().quit()
 
 
+## v0.18: the view stays put when picking a drill (an arrow points the way),
+## placing carries on after a build, a new ghost starts on free ground, the
+## "your machines hold..." and shipment warnings, the unlock card and NEW
+## badges, the settings panel on screen, and larger text.
+func _edge_test() -> void:
+	for i in range(8):
+		await get_tree().process_frame
+	var res := {}
+	for it in ["wood", "stone", "iron_ingot", "plank", "brick", "iron_plate"]:
+		inv[it] = 200
+	var hub = _first("hub")
+	# 1. a drill card with every free node off screen: the view stays, an arrow shows
+	var far := Vector2(hub["pos"].x, hub["pos"].y)
+	var best = null
+	for k in range(12):
+		target = Vector3(far.x, pad_y, far.y)
+		cur_target = target
+		dist = 9.0
+		for i in range(4):
+			await get_tree().process_frame
+		best = _nearest_free_node(far)
+		if best != null and not placer.on_screen(best["pos"]):
+			break
+		far += (far - (best["pos"] as Vector2)).normalized() * 3.0 if best != null else Vector2(3, 0)
+	var tg0 := target
+	_start_placing("miner")
+	for i in range(3):
+		await get_tree().process_frame
+	res["drill_card_view_stays"] = target.distance_to(tg0) < 0.001
+	res["arrow_shows"] = place_arrow.visible and place_spot != null
+	await _snap("edge_arrow")
+	await _press(place_arrow)
+	for i in range(3):
+		await get_tree().process_frame
+	res["arrow_takes_you"] = best != null and Vector2(target.x, target.z).distance_to(best["pos"]) < 0.01 and placer.drill_node != null and not place_arrow.visible
+	placer.cancel()
+	# 2. placing carries on after a build, the next ghost beside the last
+	target = Vector3(hub["pos"].x + 6.0, pad_y, hub["pos"].y + 6.0)
+	cur_target = target
+	dist = 16.0
+	for e in placed.duplicate():
+		if e["key"] in PL.NATURE and Vector2(target.x, target.z).distance_to(e["pos"]) < 7.0:
+			_clear_nature(e, false)
+	for i in range(30):
+		await get_tree().process_frame
+	_start_placing("smelter")
+	res["free_start"] = placer.geo_ok
+	var n0 := placed.size()
+	await _press(placer.place_btn)
+	var first = placed[placed.size() - 1]
+	res["keeps_placing"] = placed.size() == n0 + 1 and placer.active and placer.key == "smelter" and not dock.visible
+	await _snap("edge_repeat")
+	res["next_beside"] = placer.geo_ok and placer.pos.distance_to(first["pos"]) > 1.5 and placer.pos.distance_to(first["pos"]) < 4.5
+	await _press(placer.place_btn)
+	res["second_built"] = placed.size() == n0 + 2 and placer.active
+	placer.cancel()
+	res["x_ends_it"] = not placer.active and dock.visible
+	# 3. a new ghost never starts on top of what's in the middle of the screen
+	var mid := _screen_to_ground(get_viewport().get_visible_rect().size * Vector2(0.5, 0.45))
+	var blocker := _build_placed("smelter", Vector2(mid.x, mid.z), 0.0, gy(mid.x, mid.z), false)
+	_start_placing("sawmill")
+	res["ghost_avoids_building"] = placer.geo_ok and placer.pos.distance_to(blocker["pos"]) > 1.0
+	placer.cancel()
+	# 4. short of something your machines hold: it says so
+	factory.state(first)["out"] = ["iron_ingot", "iron_ingot", "iron_ingot"]
+	res["says_machines_hold"] = short_text({"iron_ingot": 6}).contains("Your machines hold 3 iron ingot")
+	res["stone_tip"] = short_text({"stone": 4}).contains("stone node")
+	# 5. a build that would leave the shipment short says so
+	goal_i = 0
+	inv["iron_ingot"] = 18
+	res["shipment_eats"] = shipment_eats({"iron_ingot": 6}) == ["iron_ingot"] and shipment_eats({"wood": 4}).is_empty()
+	factory.unlocked["constructor"] = true
+	_start_placing("constructor")
+	res["hint_warns_shipment"] = placer.hint.text.contains("Landfall needs that iron ingot too")
+	if not res["hint_warns_shipment"]:
+		print("hint: ", placer.hint.text)
+	placer.cancel()
+	# 6. shipping shows what it unlocked; NEW on the drawer until you pick it
+	factory.unlocked.erase("constructor")
+	inv["iron_ingot"] = 30
+	_ship()
+	await get_tree().process_frame
+	res["unlock_card"] = unlock_card != null and unlock_card.visible and goal_i == 1
+	for i in range(10):
+		await get_tree().process_frame
+	await _snap("edge_unlock")
+	res["new_marked"] = new_keys.has("constructor") and new_keys.has("sawmill") and dock_buttons["process"].get_meta("new_dot").visible
+	_open_drawer("process")
+	await get_tree().process_frame
+	res["card_closed_by_drawer"] = unlock_card == null
+	var press_card: Button = null
+	for c in drawer_row.get_children():
+		if c is Button and (c as Button).get_child_count() > 1:
+			for l in c.find_children("*", "Label", true, false):
+				if (l as Label).text == "Press Works":
+					press_card = c
+	if press_card != null:
+		await _press(press_card)
+	res["new_cleared"] = press_card != null and not new_keys.has("constructor") and new_keys.has("sawmill")
+	placer.cancel()
+	# 7. the settings panel stays on screen, above the tilt slider
+	_toggle_menu()
+	for i in range(3):
+		await get_tree().process_frame
+	var mr := menu_panel.get_global_rect()
+	var vs := get_viewport().get_visible_rect().size
+	res["settings_on_screen"] = mr.end.x <= vs.x - EDGE + 0.5 and mr.position.x >= 0.0 and menu_panel.get_index() > view_slider_box.get_index()
+	# 8. larger text
+	text_btn.button_pressed = true
+	await get_tree().process_frame
+	var probe: Label = _t("body", "x")
+	res["larger_text"] = text_scale == TEXT_LARGE and probe.get_theme_font_size("font_size") == int(round(12 * TEXT_LARGE)) and int(new_btn.get_theme_font_size("font_size")) > 12
+	text_btn.button_pressed = false
+	probe.free()
+	_toggle_menu()
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("EDGETEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
 ## Screenshot: a Tide Mill on the shore, shafts through a gearbox to two kilns.
 func _power_shot() -> void:
 	for i in range(3):
@@ -6449,7 +6913,7 @@ func _settings_test() -> void:
 	get_tree().quit()
 
 
-## "Start a new island" reloads the whole scene: the second boot must come up clean.
+## "Start over" reloads the whole scene: the second boot must come up clean.
 func _new_island_test() -> void:
 	var mark := "user://test_newisland.txt"
 	for i in range(10):
@@ -6543,6 +7007,9 @@ func _save_test(phase: String) -> void:
 	elif phase == "5":
 		res["past_harbor_has_power"] = goal_i == 3 and factory.is_unlocked("tidemill") and factory.is_unlocked("shaft") and factory.is_unlocked("gearbox")
 		_start_placing("tidemill")
+		# the view doesn't jump to the shore: the ghost is there if it's on screen, else the arrow takes you
+		if placer.state == placer.BLOCKED and place_spot != null:
+			_go_to_spot()
 		res["can_place_mill"] = placer.active and placer.key == "tidemill" and placer.state != placer.BLOCKED
 		placer.cancel()
 	elif phase == "4":

@@ -567,6 +567,16 @@ func io_rates(e: Dictionary) -> Dictionary:
 	return res
 
 
+## How many of `item` sit in machines' slots across the island (inputs and finished).
+func held_in_machines(item: String) -> int:
+	var n := 0
+	for e in game.placed:
+		if not e.has("m"):
+			continue
+		n += int(e["m"]["in"].get(item, 0)) + (e["m"]["out"] as Array).count(item)
+	return n
+
+
 ## Everything a machine is holding (refunded when it's taken down).
 func contents(e: Dictionary) -> Dictionary:
 	var out := {}

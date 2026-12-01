@@ -1,14 +1,34 @@
 # Tidewater
 
 A cozy factory-automation game for Android in soft, painterly 3D, built with Godot 4.
-You land on a tidal ocean world, tap ore out of the reefs, and belt it through
-smelters and constructors into the **Tide Hub** to complete shipment tiers.
-The twist: **the tide comes in and out**. Tidal flats flood at high tide, which
-stops any miners on them, while kelp beds only yield when they are under water.
+You land on a small tidal island with a lighthouse. Chop trees and rocks for your first
+materials, put Pump Drills on ore nodes, and run conveyors through kilns, presses and
+sawmills to fill the lighthouse's shipments. Each shipment unlocks more to build. Later,
+a Tide Mill on the shore turns the tide into power: drive shafts make machines run faster,
+more so at high tide. The tide only ever helps, it never floods your builds.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.17 (portrait)
+## Current build: v0.18 (portrait)
+
+**Smooth edges.**
+- **New app icon:** Gear Tide, a gear sinking into the tide (with a themed version for Pixel icons).
+- **The view never jumps:** picking the Pump Drill or Tide Mill no longer glides the camera. If the
+  nearest free node (or shore spot) is on screen, the ghost starts on it; otherwise an arrow at the
+  edge of the screen points the way ("Ironsand", "Shore"). Tap the arrow to go there.
+- **Keep placing:** after you build something, a new ghost of the same thing appears beside it (a
+  drill hops to the next free node on screen). Tap X when you're done. A new ghost never starts on
+  top of a building.
+- **Where's my stuff:** when you're short, it says how many your machines are holding ("Your
+  machines hold 6 iron ingot: tap one to take"); short of stone, it suggests a drill on a stone node.
+  A build that would leave the current shipment short says so in the hint.
+- **Shipped!** A card shows what the shipment unlocked; new buildings get a NEW badge in their
+  drawer and a dot on the dock until you pick them.
+- **Settings:** a **Larger text** switch; "Start over" (it was "Start a new island" but gives the
+  same island); the panel no longer runs off the right edge or sits under the tilt slider.
+- The build's own checks now run the game's real test suites before every release.
+
+## v0.17
 
 **Simpler machine panels.** Tap a machine and its panel opens at the bottom; the view stays where it
 is. One row, like Satisfactory: **input -> progress arrow -> output**, for the recipe it's actually

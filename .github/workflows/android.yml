@@ -58,17 +58,23 @@ jobs:
           EOT
           ls "$ANDROID_SDK_ROOT/build-tools" | tail -3
 
+      - name: Import project
+        run: ~/godot/godot --headless --import
+
+      - name: Simulation self-test
+        run: ~/godot/godot --headless --path . res://main.tscn -- --selftest
+
+      # the real game's test suites (each boots the island headless and checks itself);
+      # run before the build number is stamped, so the update checker reads as a local build
+      - name: Game tests
+        run: bash tools/run_tests.sh ~/godot/godot
+
       - name: Stamp the build number
         run: |
           short=$(git rev-parse --short HEAD)
           printf 'extends RefCounted\n## Written by CI for this build.\nconst BUILD := %s\nconst SHA := "%s"\n' "$GITHUB_RUN_NUMBER" "$short" > src/build_info.gd
           cat src/build_info.gd
 
-      - name: Import project
-        run: ~/godot/godot --headless --import
-
-      - name: Simulation self-test
-        run: ~/godot/godot --headless --path . res://main.tscn -- --selftest
 
       - name: Export APK
         env:

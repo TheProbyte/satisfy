@@ -87,6 +87,9 @@ var drill_node = null     # the resource node a drill ghost sits on
 var block_why := ""       # why it's red (shown in the hint)
 var cost := {}            # what building it costs (empty when moving)
 var ghost_var := 0        # variant of a new tree/bush/rock (so the ghost matches the result)
+var geo_ok := false       # the spot itself is fine (it may still be too dear)
+var repeat := true        # keep placing the same thing after a build, until X
+var placed_count := 0     # builds since begin() (tests)
 
 var ghost: Node3D
 var ghost_inner: Node3D
@@ -177,6 +180,8 @@ func setup(g) -> void:
 # ---------------------------------------------------------------------------
 func begin(k: String, edit_rec = null) -> void:
 	cancel(false)
+	if key != k:
+		placed_count = 0
 	key = k
 	editing = edit_rec
 	active = true
@@ -216,6 +221,65 @@ func begin(k: String, edit_rec = null) -> void:
 	remove_btn.visible = editing != null and not (key in KEEP)
 	remove_btn.get_meta("icon").queue_redraw()
 	_update()
+	if editing == null and not geo_ok and key != "miner" and key != "tidemill":
+		raw = find_free_near(raw)
+		_update()
+
+
+## Is this ground point on screen, clear of the top cards and the bottom bar?
+func on_screen(p: Vector2) -> bool:
+	var p3 := Vector3(p.x, game.gy(p.x, p.y), p.y)
+	if game.cam.is_position_behind(p3):
+		return false
+	var sp: Vector2 = game.cam.unproject_position(p3)
+	var vs: Vector2 = game.get_viewport().get_visible_rect().size
+	return sp.x > 24.0 and sp.x < vs.x - 24.0 and sp.y > game.top_panels_bottom() + 10.0 and sp.y < vs.y - game.bar_top - 70.0
+
+
+## The nearest spot to `p` (on screen) where the ghost fits; `p` if none does.
+func find_free_near(p: Vector2) -> Vector2:
+	var keep_raw := raw
+	var b: Basis = game.cam.global_transform.basis
+	var right := Vector2(b.x.x, b.x.z).normalized()
+	var fwd := Vector2(-b.z.x, -b.z.z).normalized()
+	var f: Array = FOOT[key]
+	var stepd := maxf(f[0].x, f[0].y) + 0.4
+	for ring in range(0, 4):
+		var n := 1 if ring == 0 else 8
+		for i in range(n):
+			var a := TAU * i / n
+			var c: Vector2 = p + (right * cos(a) + fwd * sin(a)) * stepd * ring
+			raw = c
+			_update()
+			if geo_ok and on_screen(pos):
+				return c
+	raw = keep_raw
+	return p
+
+
+## After a build, the next ghost goes beside it (screen right, left, behind, in
+## front), or for a drill onto the next free node that's on screen.
+func _beside(p: Vector2, r: float) -> Vector2:
+	if key == "miner":
+		var best = null
+		for nd in game.nodes:
+			if game._node_drilled(nd) or not on_screen(nd["pos"]):
+				continue
+			if best == null or p.distance_to(nd["pos"]) < p.distance_to(best["pos"]):
+				best = nd
+		return best["pos"] if best != null else p
+	var b: Basis = game.cam.global_transform.basis
+	var right := Vector2(b.x.x, b.x.z).normalized()
+	var fwd := Vector2(-b.z.x, -b.z.z).normalized()
+	var f: Array = FOOT[key]
+	var d := maxf(f[0].x, f[0].y) + 0.3
+	raw_rot = r
+	for dir in [right, -right, fwd, -fwd]:
+		raw = p + dir * d
+		_update()
+		if geo_ok and on_screen(pos):
+			return raw
+	return find_free_near(p)
 
 
 var _rings := []
@@ -290,14 +354,21 @@ func confirm() -> void:
 		return
 	var price := cost.duplicate()
 	if not game.factory.pay(price):
-		game._toast("Needs " + game.factory.cost_text(game.factory.missing(price)) + " more")
+		game._toast(game.short_text(game.factory.missing(price)))
 		return
-	cancel()
+	var again := repeat and k != "tidemill"
+	cancel(not again)
 	game._clear_many(clear_now)
 	var extra := {"var": ghost_var} if k in NATURE else {}
 	var built: Dictionary = game._build_placed(k, p, r, yy, true, extra)
 	built["paid"] = price
 	game._changed()
+	if again:
+		# keep going: a fresh ghost of the same thing, beside the one just built
+		begin(k)
+		placed_count += 1
+		raw = _beside(p, r)
+		_update()
 
 
 func remove_selected() -> void:
@@ -403,13 +474,14 @@ func _update() -> void:
 		y = game.gy(pos.x, pos.y)
 	block_why = ""
 	state = _check(pos, size, rot, is_found)
+	geo_ok = state != BLOCKED
 	cost = {}
 	if editing == null and state != BLOCKED:
 		cost = game.factory.cost_of(key, ghost_var)
 		var miss: Dictionary = game.factory.missing(cost)
 		if not miss.is_empty():
 			state = BLOCKED
-			block_why = "Needs " + game.factory.cost_text(miss) + " more"
+			block_why = game.short_text(miss)
 	valid = state != BLOCKED
 	var tints := [Color(0.7, 1.0, 0.85), Color(1.0, 0.9, 0.45), Color(1.0, 0.5, 0.45)]
 	var edges := [Color(0.45, 1.0, 0.75), Color(1.0, 0.85, 0.3), Color(1.0, 0.45, 0.4)]
@@ -448,6 +520,11 @@ func _update() -> void:
 	if key == "miner" and drill_node != null and state != BLOCKED:
 		var nm: String = IL.NODE_NAMES[drill_node["type"]]
 		msg = "On %s%s" % [nm.to_lower(), (". Costs " + game.factory.cost_text(cost)) if not cost.is_empty() else ""]
+	if state != BLOCKED and not cost.is_empty():
+		# building it would leave the current shipment short
+		var eats: Array = game.shipment_eats(cost)
+		if not eats.is_empty():
+			msg += ". %s needs that %s too" % [game.goal_name(), " and ".join(eats.map(func(it): return game.ITEMS[it][0].to_lower()))]
 	hint.text = msg
 
 
