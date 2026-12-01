@@ -378,6 +378,158 @@ func cycle_setting(e: Dictionary) -> void:
 	dirty = true
 
 
+# ---------------------------------------------------------------------------
+# The machine panel: what goes in and out, by hand
+# ---------------------------------------------------------------------------
+## Input kinds the machine can take right now (unlocked, chosen recipes), in recipe order.
+func input_items(e: Dictionary) -> Array:
+	var out := []
+	if not is_machine(e):
+		return out
+	for r in _recipes_for(e):
+		for it in r["in"]:
+			if not out.has(it):
+				out.append(it)
+	return out
+
+
+## Output kinds it can make right now (drills and huts: their one product).
+func output_items(e: Dictionary) -> Array:
+	var out := []
+	if not is_machine(e):
+		return out
+	match e["key"]:
+		"miner":
+			var it := drill_item(e)
+			if it != "":
+				out.append(it)
+		"woodcutter":
+			out.append("wood")
+		_:
+			for r in _recipes_for(e):
+				for it2 in r["out"]:
+					if not out.has(it2):
+						out.append(it2)
+	# anything already finished stays listed (e.g. after switching the Press)
+	for it3 in state(e)["out"]:
+		if not out.has(it3):
+			out.append(it3)
+	return out
+
+
+func in_count(e: Dictionary, item: String) -> int:
+	return int(state(e)["in"].get(item, 0)) if is_machine(e) else 0
+
+
+func out_count(e: Dictionary, item: String) -> int:
+	if not is_machine(e):
+		return 0
+	return state(e)["out"].count(item)
+
+
+## Fill an input from the stores, up to what the machine holds. Same rules as a
+## conveyor (accepts()), so nothing locked or unchosen goes in. Returns how many.
+func fill_from_stores(e: Dictionary, item: String) -> int:
+	var n := 0
+	while int(game.inv.get(item, 0)) > 0 and accepts(e, item):
+		game.inv[item] = int(game.inv[item]) - 1
+		var m := state(e)
+		m["in"][item] = int(m["in"].get(item, 0)) + 1
+		n += 1
+	if n > 0:
+		game._goal_dirty = true
+		game._changed()
+	return n
+
+
+## Take finished items (one kind, or every kind) into the stores.
+func take_out(e: Dictionary, item: String = "") -> Dictionary:
+	var got := {}
+	if not is_machine(e):
+		return got
+	var m := state(e)
+	var keep := []
+	for it in m["out"]:
+		if item == "" or it == item:
+			got[it] = int(got.get(it, 0)) + 1
+		else:
+			keep.append(it)
+	m["out"] = keep
+	for it2 in got:
+		game._add_inv(it2, got[it2])
+	if not got.is_empty():
+		game._changed()
+	return got
+
+
+## Take everything waiting in its slots (a craft already under way carries on).
+func take_all(e: Dictionary) -> Dictionary:
+	var got := take_out(e)
+	if not is_machine(e):
+		return got
+	var m := state(e)
+	for it in m["in"]:
+		var n := int(m["in"][it])
+		if n > 0:
+			got[it] = int(got.get(it, 0)) + n
+			game._add_inv(it, n)
+	m["in"] = {}
+	if not got.is_empty():
+		game._changed()
+	return got
+
+
+## The recipe it's on, or would start next (null if none).
+func current_recipe(e: Dictionary) -> Variant:
+	if not RECIPES.has(e["key"]):
+		return null
+	var m := state(e)
+	if m["busy"] != null:
+		return m["busy"]
+	var best = null
+	var best_n := -1
+	for r in _recipes_for(e):
+		var n := 0
+		for it in r["in"]:
+			n += int(m["in"].get(it, 0))
+		if n > best_n:
+			best_n = n
+			best = r
+	return best
+
+
+## How far along the current item is, 0..1.
+func progress(e: Dictionary) -> float:
+	if not is_machine(e):
+		return 0.0
+	var m := state(e)
+	match e["key"]:
+		"miner":
+			var nd = node_under(e)
+			return clampf(m["tick"] / (RICH_TIME if nd != null and nd["rich"] else DRILL_TIME), 0.0, 1.0)
+		"woodcutter":
+			var n := trees_near(e)
+			return clampf(m["tick"] / (WOODCUT_TIME / minf(1.0, maxf(n, 1) / 4.0)), 0.0, 1.0)
+	if m["busy"] == null:
+		return 0.0
+	return clampf(m["prog"] / float(m["busy"]["time"]), 0.0, 1.0)
+
+
+## Per-minute rates at the current speed for its current recipe: {"in": {}, "out": {}}.
+func io_rates(e: Dictionary) -> Dictionary:
+	var res := {"in": {}, "out": {}}
+	var r = current_recipe(e)
+	if r == null:
+		res["out"] = rate_per_min(e)   # drills and huts
+		return res
+	var mult := mult_of(e)
+	for it in r["in"]:
+		res["in"][it] = 60.0 / float(r["time"]) * int(r["in"][it]) * mult
+	for it2 in r["out"]:
+		res["out"][it2] = 60.0 / float(r["time"]) * int(r["out"][it2]) * mult
+	return res
+
+
 ## Everything a machine is holding (refunded when it's taken down).
 func contents(e: Dictionary) -> Dictionary:
 	var out := {}

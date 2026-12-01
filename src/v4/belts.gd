@@ -939,9 +939,29 @@ func touch_drag(screen: Vector2, rel: Vector2) -> void:
 		if phase == "edit":
 			_discard()
 		_start_draw(g0)
+		game._tick()   # a belt begins
+		_feel_len = int(length_of(pts))
 	var g = _ground(screen)
 	if g != null:
+		var was_link = a_link if drag == "a" else b_link
 		_move_end(drag, g)
+		_feel(was_link, a_link if drag == "a" else b_link)
+
+
+## Haptics while drawing: a firm tick when an end clicks onto a port, a light
+## one for every whole tile the belt grows or shrinks.
+var _feel_len := 0
+
+
+func _feel(was, now) -> void:
+	var latched: bool = now != null and (was == null or was["id"] != now["id"] or was["port"] != now["port"])
+	if latched:
+		game._tick_strong()
+	var L := int(length_of(pts)) if pts.size() > 1 else 0
+	if L != _feel_len:
+		_feel_len = L
+		if not latched:
+			game._tick()
 
 
 func touch_up(screen: Vector2) -> void:

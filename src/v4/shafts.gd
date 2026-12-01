@@ -29,6 +29,7 @@ var state := 0
 var why := ""
 var cost := {}
 var clears := []
+var _feel_len := 0
 
 var preview: MeshInstance3D
 var preview_mesh: ImmediateMesh
@@ -376,9 +377,19 @@ func touch_drag(screen: Vector2, rel: Vector2) -> void:
 		if g0 == null or not _start_draw(g0):
 			drag = "pan"
 			return
+		game._tick()
+		_feel_len = 0
 	var g = _ground(screen)
 	if g != null:
+		var was = a_e if drag == "a" else b_e
 		_move_end(drag, g)
+		var now = a_e if drag == "a" else b_e
+		if now != null and now != was:
+			game._tick_strong()   # clicked onto a knob
+		var L := int(length_of(pts)) if pts.size() > 1 else 0
+		if L != _feel_len:
+			_feel_len = L
+			game._tick()
 
 
 func touch_up(screen: Vector2) -> void:

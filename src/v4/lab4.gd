@@ -108,7 +108,7 @@ func _ready() -> void:
 		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
 	# tests and screenshots use the old demo factory and never touch the real save
-	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
+	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "paneltest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
 		if _args.has(f):
 			starter = true
 	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest")
@@ -183,6 +183,9 @@ func _ready() -> void:
 	shaft_tool.setup(self)
 	for tool in [placer, belt_tool, shaft_tool]:
 		_pill(tool.hint)
+	machine_ui = preload("res://src/v4/machine_ui.gd").new()
+	add_child(machine_ui)
+	machine_ui.setup(self)
 	_build_bubble()
 	_build_info_sheet()
 	_set_progress(0.95, "Warming up")
@@ -267,9 +270,10 @@ func _ready() -> void:
 			target = Vector3(be["pos"].x, pad_y, be["pos"].y + 1.5)
 			cur_target = target
 			await get_tree().process_frame
-			_select("building", be, Vector3(be["pos"].x, be["y"] + 1.1, be["pos"].y))
-			if _args.has("info"):
-				_open_info(be)
+			if factory.is_machine(be) or be["key"] == "tidemill":
+				machine_ui.open(be)
+			else:
+				_select("building", be, Vector3(be["pos"].x, be["y"] + 1.1, be["pos"].y))
 	if _args.has("chopshot"):
 		# select the tree nearest the view centre, as if tapped
 		var best = null
@@ -316,6 +320,8 @@ func _ready() -> void:
 		_ui_test()
 	if _args.has("powertest"):
 		_power_test()
+	if _args.has("paneltest"):
+		_panel_test()
 	if _args.has("powershot"):
 		_power_shot()
 	if _args.has("econtest"):
@@ -1384,6 +1390,8 @@ func _layout() -> void:
 		stores_sheet.offset_top = tb + 8.0
 	if info_sheet:
 		info_sheet.offset_bottom = -(bar_top + 8)
+	if machine_ui:
+		machine_ui.panel.offset_bottom = -(bar_top + 8)
 
 
 func _apply_corners() -> void:
@@ -2536,9 +2544,10 @@ func _menu_button(text: String, fg: Color, bg: Color) -> Button:
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
 	_btn_text(b, fg)
+	b.add_theme_color_override("font_disabled_color", Color(fg, 0.35))
 	b.button_down.connect(_tick)
-	for st in ["normal", "hover", "pressed"]:
-		var sb := _soft(bg, 12, 2)
+	for st in ["normal", "hover", "pressed", "disabled"]:
+		var sb := _soft(bg if st != "disabled" else Color(bg, bg.a * 0.5), 12, 2 if st != "disabled" else 0)
 		sb.content_margin_left = 12
 		sb.content_margin_right = 12
 		b.add_theme_stylebox_override(st, sb)
@@ -2921,6 +2930,7 @@ func _toast(s: String) -> void:
 var placer
 var belt_tool
 var shaft_tool
+var machine_ui
 var factory
 var shafts := []      # drive shafts: {id, a, b (entry ids), flip, pts, nodes, obs, paid, s}
 var _next_shaft_id := 1
@@ -3818,6 +3828,8 @@ func _tap_select(screen: Vector2) -> void:
 				_deselect()
 				return
 			_select("nature", e, Vector3(e["pos"].x, e["y"] + NATURE_SHAPE[e["key"]][0] * 0.85, e["pos"].y))
+		elif factory.is_machine(e) or e["key"] == "tidemill":
+			machine_ui.open(e)   # machines: straight to their panel
 		else:
 			var f: Array = PL.FOOT[e["key"]]
 			_select("building", e, Vector3(e["pos"].x, e["y"] + 0.4 + maxf(f[0].x, f[0].y) * 0.35, e["pos"].y))
@@ -3832,16 +3844,20 @@ func _tap_select(screen: Vector2) -> void:
 		_select("node", nd, Vector3(nd["pos"].x, gy(nd["pos"].x, nd["pos"].y) + 0.45, nd["pos"].y))
 		return
 	_deselect()
+	if machine_ui != null:
+		machine_ui.close()
 
 
 func _select(kind: String, obj, at: Vector3) -> void:
+	if machine_ui != null:
+		machine_ui.close()
 	sel = {"kind": kind, "obj": obj, "at": at}
 	selected_belt = obj if kind == "belt" else null
 	axe_btn.visible = kind == "nature"
 	move_btn.visible = kind == "nature" or kind == "building"
 	remove_btn.visible = kind == "belt" or kind == "shaft" or (kind == "building" and not (obj["key"] in PL.KEEP))
-	set_btn.visible = kind == "building" and obj["key"] == "constructor"
-	info_btn.visible = kind == "building" and (factory.is_machine(obj) or obj["key"] == "tidemill")
+	set_btn.visible = false
+	info_btn.visible = false
 	# machine bubbles keep one width, so their changing status doesn't make them jump
 	var wide: bool = kind == "building" and (factory.is_machine(obj) or obj["key"] in ["tidemill", "hub", "gearbox"])
 	bubble.custom_minimum_size.x = 240.0 if wide else 0.0
@@ -3919,6 +3935,8 @@ func _close_overlays(keep: String = "") -> void:
 	if keep != "info" and info_sheet != null:
 		info_sheet.visible = false
 		info_for = null
+	if keep != "machine" and machine_ui != null:
+		machine_ui.close()
 
 
 # --- the info sheet: everything about one machine --------------------------------
@@ -4232,10 +4250,24 @@ func _chop(e: Dictionary) -> void:
 	_changed()
 
 
+var ticks := 0          # how many ticks were asked for (tests read this)
+var strong_ticks := 0
+
+
 func _tick() -> void:
+	ticks += 1
 	if haptics and OS.get_name() == "Android" and Time.get_ticks_msec() - _last_tick > 40:
 		_last_tick = Time.get_ticks_msec()
 		Input.vibrate_handheld(8)
+
+
+## A firmer tick: a conveyor or shaft end clicking onto a port or knob.
+func _tick_strong() -> void:
+	strong_ticks += 1
+	ticks += 1
+	if haptics and OS.get_name() == "Android" and Time.get_ticks_msec() - _last_tick > 30:
+		_last_tick = Time.get_ticks_msec()
+		Input.vibrate_handheld(18)
 
 
 func _buzz(ms: int = 22) -> void:
@@ -5060,8 +5092,8 @@ func _belt_test() -> void:
 	res["items_on_belt"] = belts[0]["flow"].size() > 0
 	# 2) move the smelter through the real tap path; belts follow its ports
 	await _tap_world(_o3(9, pad_y + 0.3, 9))
-	res["tap_shows_bubble"] = sel != null and sel["obj"] == sm and move_btn.visible and remove_btn.visible
-	await _press(move_btn)
+	res["tap_opens_panel"] = machine_ui.is_open() and machine_ui.entry == sm and sel == null and not bubble.visible
+	await _press(machine_ui.move_btn)
 	res["tap_selects_smelter"] = placer.active and placer.editing == sm
 	res["own_belts_not_yellow"] = placer.state == placer.OK
 	placer.raw = _o(9, 7)
@@ -5608,8 +5640,8 @@ func _econ_test() -> void:
 	res["unaffordable_refused"] = placer.state == placer.BLOCKED and placer.block_why.begins_with("Needs")
 	placer.cancel()
 	# taking the drill down refunds it
-	_select("building", drill, Vector3.ZERO)
-	await _press(remove_btn)
+	machine_ui.open(drill)
+	await _press(machine_ui.remove_btn)
 	res["remove_refunds"] = not placed.has(drill) and int(inv.get("wood", 0)) == 12 and int(inv.get("stone", 0)) == 8
 	# planting a tree then chopping it gives back exactly what it cost
 	var w0 := int(inv.get("wood", 0))
@@ -5840,9 +5872,9 @@ func _harbor_test() -> void:
 	var k2 = _place_near("smelter", (n_iron2["pos"] as Vector2) + Vector2(3.5, 0.5))
 	var p2 = _place_near("constructor", (n_iron2["pos"] as Vector2) + Vector2(7.0, 0.5))
 	if p2 != null:
-		_select("building", p2, Vector3(p2["pos"].x, p2["y"] + 1.0, p2["pos"].y))
-		await _press(set_btn)   # a real tap on the switch: iron into rods
-		_deselect()
+		machine_ui.open(p2)
+		await _press(machine_ui.set_rods)   # a real tap on the switch: iron into rods
+		machine_ui.close()
 	res["press_switched_to_rods"] = p2 != null and factory.state(p2)["set"] == "rods"
 	res["rods_line"] = d2 != null and k2 != null and p2 != null and _connect(d2, k2) and _connect(k2, p2) and _connect(p2, hub)
 	# a woodcutter's hut among trees near the start, a sawmill, planks to the lighthouse
@@ -5924,20 +5956,18 @@ func _harbor_test() -> void:
 		if ee == null:
 			kinds_ok = false
 			continue
-		target = Vector3(ee["pos"].x, pad_y, ee["pos"].y + 2.0)
-		for i in range(20):
-			await get_tree().process_frame
-		_select("building", ee, Vector3(ee["pos"].x, ee["y"] + 1.0, ee["pos"].y))
-		await _press(info_btn)
-		var opened: bool = info_sheet.visible and info_for == ee
+		_close_overlays()
+		await _tap_world(Vector3(ee["pos"].x, ee["y"], ee["pos"].y))
+		var opened: bool = machine_ui.is_open() and machine_ui.entry == ee
 		for i in range(40):
 			await get_tree().process_frame
-		kinds_ok = kinds_ok and opened and info_sheet.visible
+		kinds_ok = kinds_ok and opened and machine_ui.is_open()
 		if not opened:
-			print("info sheet did not open for ", ek)
-		_close_overlays()
-		_deselect()
-	res["info_sheet_every_machine"] = kinds_ok
+			print("machine panel did not open for ", ek, " (got ", machine_ui.entry["key"] if machine_ui.entry != null else "nothing", ")")
+		machine_ui.close()
+	res["panel_every_machine"] = kinds_ok
+	var mill_e = _first("tidemill")
+	res["mill_not_a_machine"] = mill_e != null and not mill_e.has("m")
 	var ok := true
 	for k in res:
 		ok = ok and res[k]
@@ -5957,19 +5987,18 @@ func _ui_test() -> void:
 	placer.cancel()
 	var hub = _first("hub")
 	var kz := _build_placed("smelter", (hub["pos"] as Vector2) + Vector2(-5, 5), 0.0, pad_y, false)
-	_select("building", kz, Vector3(kz["pos"].x, kz["y"] + 1.0, kz["pos"].y))
-	_open_info(kz)
-	res["info_opens"] = info_sheet.visible
-	var x_before := info_close
+	machine_ui.open(kz)
+	res["panel_opens"] = machine_ui.is_open()
+	var x_before: Button = machine_ui.close_btn
+	var slot_before = machine_ui.slots.get("in:ironsand", [null])[0]
 	for i in range(45):
-		await get_tree().process_frame   # a refill or two
-	res["close_survives_refill"] = x_before == info_close and is_instance_valid(info_close)
-	await _press(info_close)
-	res["close_works"] = not info_sheet.visible
-	_select("building", kz, Vector3(kz["pos"].x, kz["y"] + 1.0, kz["pos"].y))
-	_open_info(kz)
+		await get_tree().process_frame   # several refreshes
+	res["buttons_survive_refresh"] = x_before == machine_ui.close_btn and machine_ui.slots.get("in:ironsand", [null])[0] == slot_before and slot_before != null
+	await _press(machine_ui.close_btn)
+	res["close_works"] = not machine_ui.is_open()
+	machine_ui.open(kz)
 	_open_drawer("extract")
-	res["drawer_closes_info"] = not info_sheet.visible
+	res["drawer_closes_panel"] = not machine_ui.is_open()
 	_close_drawer()
 	for i in range(20):
 		await get_tree().process_frame
@@ -6072,6 +6101,83 @@ func _update_test() -> void:
 	for k in res:
 		ok = ok and res[k]
 	print("UPDATETEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+## The machine panel by touch: open on tap, take outputs, fill inputs, Take all
+## mid-craft, rates; and the ticks you feel while dragging a conveyor.
+func _panel_test() -> void:
+	for i in range(5):
+		await get_tree().process_frame
+	var res := {}
+	var spot := _free_pair()
+	var dr := _build_placed("miner", spot, 0.0, gy(spot.x, spot.y), false, {"product": "ironsand"})
+	var kp := spot + Vector2(3.5, 0.5)
+	var kl := _build_placed("smelter", kp, 0.0, gy(kp.x, kp.y), false)
+	# a real tap on the kiln opens its panel (no bubble)
+	target = Vector3(kp.x, pad_y, kp.y + 1.5)
+	dist = 16.0
+	await _tap_world(Vector3(kp.x, kl["y"] + 0.2, kp.y))
+	res["tap_opens_panel"] = machine_ui.is_open() and machine_ui.entry == kl and sel == null and not bubble.visible
+	# take finished items by touching their slot
+	var m: Dictionary = factory.state(kl)
+	m["out"] = ["iron_ingot", "iron_ingot", "iron_ingot"]
+	machine_ui.refresh(false)
+	var ing0 := int(inv.get("iron_ingot", 0))
+	await _press(machine_ui.slots["out:iron_ingot"][0])
+	res["slot_takes_to_stores"] = int(inv.get("iron_ingot", 0)) == ing0 + 3 and m["out"].is_empty()
+	# fill an input from the stores, up to what it holds
+	inv["ironsand"] = 20
+	await _press(machine_ui.slots["in:ironsand"][0])
+	res["slot_fills_from_stores"] = int(m["in"].get("ironsand", 0)) == FX.IN_MAX and int(inv["ironsand"]) == 20 - FX.IN_MAX
+	# it shows its rates
+	res["rates_shown"] = machine_ui.slots["out:iron_ingot"][2].text == "30/min" and machine_ui.slots["in:ironsand"][2].text == "30/min"
+	# Take all mid-craft: what's waiting comes back, the running craft just finishes
+	for i in range(5):
+		factory.step(0.1)
+	var made0: int = m["made"]
+	var sand0 := int(inv.get("ironsand", 0))
+	var waiting := int(m["in"].get("ironsand", 0))
+	await _press(machine_ui.take_all_btn)
+	res["take_all_returns_waiting"] = int(inv.get("ironsand", 0)) == sand0 + waiting and int(m["in"].get("ironsand", 0)) == 0
+	for i in range(100):
+		factory.step(0.1)
+	res["take_all_no_free_items"] = int(m["made"]) - made0 <= 1
+	# touches on the panel stay on the panel: nothing behind it gets selected
+	res["panel_stays_open"] = machine_ui.is_open() and machine_ui.entry == kl and sel == null
+	machine_ui.refresh(false)
+	res["progress_and_status"] = machine_ui.status.text != "" and machine_ui.recipe_lbl.text.contains("ironsand")
+	# tapping open ground closes it
+	await _tap_world(Vector3(kp.x - 6.0, pad_y, kp.y + 5.0))
+	res["tap_away_closes"] = not machine_ui.is_open()
+	# drag ticks: a drag from the drill's output to the kiln's input ticks, with a firm
+	# one as it clicks onto the port; a finger held still doesn't
+	target = Vector3((spot.x + kp.x) * 0.5, pad_y, kp.y)
+	dist = 18.0
+	for i in range(40):
+		await get_tree().process_frame
+	_start_belt()
+	var s_out := cam.unproject_position(Vector3(ports_of(dr)[0]["pos"].x, dr["y"], ports_of(dr)[0]["pos"].y))
+	var s_in := cam.unproject_position(Vector3(ports_of(kl)[0]["pos"].x, kl["y"], ports_of(kl)[0]["pos"].y))
+	var t0 := ticks
+	var st0 := strong_ticks
+	await _touch_ev(0, s_out, true)
+	await _drag_ev([[0, s_out, s_in]])
+	await _touch_ev(0, s_in, false)
+	res["drag_ticks"] = ticks - t0 >= 2 and strong_ticks - st0 >= 1
+	print("PANEL drag ticks=", ticks - t0, " strong=", strong_ticks - st0)
+	belt_tool._discard()
+	var t1 := ticks
+	await _touch_ev(0, s_out, true)
+	for i in range(20):
+		await get_tree().process_frame
+	await _touch_ev(0, s_out, false)
+	res["still_finger_no_ticks"] = ticks == t1
+	belt_tool.end()
+	var ok := true
+	for k in res:
+		ok = ok and res[k]
+	print("PANELTEST ", res, " ", "PASS" if ok else "FAIL")
 	get_tree().quit()
 
 
@@ -6244,9 +6350,9 @@ func _power_test() -> void:
 		await _press(remove_btn)
 	res["remove_shaft"] = not shafts.has(last_sh)
 	# the bubble says what power a machine has
-	_select("building", ks[0], Vector3.ZERO)
-	res["bubble_power_line"] = bubble_power.text.contains("speed") and power_row.visible
-	_deselect()
+	machine_ui.open(ks[0])
+	res["panel_power_line"] = machine_ui.power_lbl.text.contains("speed") and machine_ui.power_row.visible
+	machine_ui.close()
 	var ok := true
 	for k in res:
 		ok = ok and res[k]

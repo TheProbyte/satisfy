@@ -8,7 +8,22 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.15 (portrait)
+## Current build: v0.16 (portrait)
+
+**Machine panels.** Tap any machine (drill, woodcutter, kiln, press, sawmill, Tide Mill) and its panel
+opens at the bottom, Satisfactory-style; the machine gets an outline on the ground.
+- **IN** slots: what it takes, how many it holds, and the rate per minute. **Tap an input slot to fill
+  it from your stores** (same rules as a conveyor), so hand-chopped wood can feed a Sawmill.
+- A progress bar with the recipe (inputs -> outputs, seconds at the current speed).
+- **OUT** slots with counts and rates. **Tap one to take its items into your stores**, or **Take all**
+  (whatever's waiting in its slots; a craft already under way carries on).
+- The Press's **Plates / Rods** switch, its power and speed, **Move** and **Remove** (kept apart).
+- Tap open ground (or the X) to close it. Other buildings still get the small bubble.
+
+**Feel:** dragging a conveyor or shaft gives a light tick for every tile it grows and a firmer one
+when it clicks onto a port or knob.
+
+## v0.15
 
 **UI, round two.**
 - **Tap bubbles** have a coloured status dot (green working, amber waiting, orange full, grey off)
