@@ -3238,6 +3238,8 @@ func _save_game() -> void:
 					held[it] = int(held.get(it, 0)) + int(e["m"]["busy"]["in"][it])
 			pe["min"] = held
 			pe["mout"] = e["m"]["out"]
+			if str(e["m"].get("last", "")) != "":
+				pe["ml"] = e["m"]["last"]   # what it made last (its panel shows that when idle)
 		d["placed"].append(pe)
 	for bl in belts:
 		d["belts"].append({"id": bl["id"], "a": _v2a(bl["a"]), "da": _v2a(bl["da"]), "ya": bl["ya"], "la": _link_a(bl["la"]),
@@ -3299,6 +3301,8 @@ func _load_game_inner() -> bool:
 			le["set"] = str(pe["set"])
 		if factory.is_machine(le) and (pe.has("min") or pe.has("mout")):
 			var ms: Dictionary = factory.state(le)
+			if ITEMS.has(str(pe.get("ml", ""))):
+				ms["last"] = str(pe["ml"])
 			ms["in"] = _clean_cost(pe.get("min"))
 			if typeof(pe.get("mout")) == TYPE_ARRAY:
 				for it in pe["mout"]:
@@ -6117,8 +6121,40 @@ func _panel_test() -> void:
 	# a real tap on the kiln opens its panel (no bubble)
 	target = Vector3(kp.x, pad_y, kp.y + 1.5)
 	dist = 16.0
+	for it0 in ["ironsand", "copper_ore", "clay"]:
+		inv[it0] = 0
 	await _tap_world(Vector3(kp.x, kl["y"] + 0.2, kp.y))
 	res["tap_opens_panel"] = machine_ui.is_open() and machine_ui.entry == kl and sel == null and not bubble.visible
+	# a machine low on the screen, where the panel opens over it: tapping it
+	# still leaves the view where it was (no gliding to the machine)
+	var panel_top: float = machine_ui.panel.get_global_rect().position.y
+	machine_ui.close()
+	var cb: Basis = cam.global_transform.basis
+	var fwd := Vector3(-cb.z.x, 0, -cb.z.z).normalized()
+	var k3 := Vector3(kp.x, kl["y"] + 0.2, kp.y)
+	var sp_low := Vector2.ZERO
+	for step in range(1, 12):
+		target = Vector3(kp.x, pad_y, kp.y) + fwd * (1.0 * step)
+		cur_target = target
+		for i in range(6):
+			await get_tree().process_frame
+		sp_low = cam.unproject_position(k3)
+		if sp_low.y > panel_top + 30.0:
+			break
+	var tg0 := target
+	await _touch_ev(0, sp_low, true)
+	await _touch_ev(0, sp_low, false)
+	for i in range(30):
+		await get_tree().process_frame
+	res["camera_stays_put"] = machine_ui.entry == kl and sp_low.y > panel_top and target.distance_to(tg0) < 0.001
+	if not res["camera_stays_put"]:
+		print("camera: tap y=", sp_low.y, " panel top=", panel_top, " moved=", target.distance_to(tg0), " open=", machine_ui.entry == kl)
+	# a new kiln shows the iron recipe only: no copper, no clay
+	var ks: Array = machine_ui.slots.keys()
+	ks.sort()
+	res["only_its_recipe"] = ks == ["in:ironsand", "out:iron_ingot"]
+	if not res["only_its_recipe"]:
+		print("slots: ", ks)
 	# take finished items by touching their slot
 	var m: Dictionary = factory.state(kl)
 	m["out"] = ["iron_ingot", "iron_ingot", "iron_ingot"]
@@ -6128,8 +6164,12 @@ func _panel_test() -> void:
 	res["slot_takes_to_stores"] = int(inv.get("iron_ingot", 0)) == ing0 + 3 and m["out"].is_empty()
 	# fill an input from the stores, up to what it holds
 	inv["ironsand"] = 20
+	machine_ui.refresh(false)
+	var plus_before: bool = machine_ui.slots["in:ironsand"][4].visible
 	await _press(machine_ui.slots["in:ironsand"][0])
 	res["slot_fills_from_stores"] = int(m["in"].get("ironsand", 0)) == FX.IN_MAX and int(inv["ironsand"]) == 20 - FX.IN_MAX
+	machine_ui.refresh(false)
+	res["plus_when_you_can_add"] = plus_before and not machine_ui.slots["in:ironsand"][4].visible
 	# it shows its rates
 	res["rates_shown"] = machine_ui.slots["out:iron_ingot"][2].text == "30/min" and machine_ui.slots["in:ironsand"][2].text == "30/min"
 	# Take all mid-craft: what's waiting comes back, the running craft just finishes
@@ -6146,7 +6186,31 @@ func _panel_test() -> void:
 	# touches on the panel stay on the panel: nothing behind it gets selected
 	res["panel_stays_open"] = machine_ui.is_open() and machine_ui.entry == kl and sel == null
 	machine_ui.refresh(false)
-	res["progress_and_status"] = machine_ui.status.text != "" and machine_ui.recipe_lbl.text.contains("ironsand")
+	res["progress_and_status"] = machine_ui.status.text != "" and machine_ui.time_lbl.text == "2.0 s"
+	# a mixed feed (ironsand and copper ore): both show, and the tiles stay put while it works through them
+	m["in"] = {"ironsand": 3, "copper_ore": 3}
+	m["out"] = []
+	machine_ui.refresh(false)
+	var rb0: int = machine_ui.rebuilds
+	var both: bool = machine_ui.slots.has("in:ironsand") and machine_ui.slots.has("in:copper_ore")
+	for i in range(120):
+		factory.step(0.1)
+		m["out"] = []   # as if a conveyor carried them off
+		machine_ui.refresh(false)
+	both = both and machine_ui.slots.has("in:ironsand") and machine_ui.slots.has("in:copper_ore")
+	res["mixed_feed_steady"] = both and machine_ui.rebuilds - rb0 <= 1
+	if not res["mixed_feed_steady"]:
+		print("mixed: rebuilds=", machine_ui.rebuilds - rb0, " slots=", machine_ui.slots.keys())
+	# idle and empty a while later: it shows what it made last (copper), nothing else
+	for i in range(200):
+		factory.step(0.1)
+	machine_ui.refresh(false)
+	var ks2: Array = machine_ui.slots.keys()
+	ks2.sort()
+	res["idle_shows_last_recipe"] = ks2 == ["in:copper_ore", "out:copper_ingot"] and machine_ui.status.text == "Waiting"
+	res["short_hint"] = machine_ui.hint.visible and machine_ui.hint.text.begins_with("Needs copper ore")
+	if not res["idle_shows_last_recipe"] or not res["short_hint"]:
+		print("idle: ", ks2, " ", machine_ui.status.text, " / ", machine_ui.hint.text)
 	# tapping open ground closes it
 	await _tap_world(Vector3(kp.x - 6.0, pad_y, kp.y + 5.0))
 	res["tap_away_closes"] = not machine_ui.is_open()
@@ -6204,6 +6268,10 @@ func _power_shot() -> void:
 	target = Vector3(c.x, pad_y, c.y)
 	cur_target = target
 	dist = 15.0
+	if _args.has("panel"):
+		for i in range(20):
+			await get_tree().process_frame
+		machine_ui.open(mill if _args["panel"] == "mill" else k1)
 
 
 ## Run kilns with a steady supply of ironsand for `secs`; returns ingots made by each.
@@ -6427,12 +6495,16 @@ func _save_test(phase: String) -> void:
 		_move_placed(bush, (bush["pos"] as Vector2) + Vector2(0.5, 0.25), 0.7, bush["y"])
 		target = Vector3(12.5, pad_y, 20.5)
 		_ff(50.0)   # long enough for the kiln to fill up and the belt to back up
+		# an idle kiln that last made copper (its panel shows copper after loading)
+		var ks := _free_pair()
+		var k_idle := _build_placed("smelter", ks, 0.0, gy(ks.x, ks.y), false)
+		factory.state(k_idle)["last"] = "copper_ingot"
 		_save_game()
 		var bl: Dictionary = belts[belts.size() - 1]
 		var expect := {"shafts": shafts.size(), "sh_a": shafts[0]["a"], "sh_b": shafts[0]["b"], "sh_f": shafts[0]["flip"], "flow": bl["flow"].size(), "kin": factory.contents(ki).values().reduce(func(a, b): return a + b, 0),
 			"placed": placed.size(), "belts": belts.size(), "la": bl["la"]["id"] if bl["la"] != null else -1,
 			"lb": bl["lb"]["id"] if bl["lb"] != null else -1, "wood": inv.get("wood", 0), "bush": bush["id"],
-			"bx": bush["pos"].x, "bz": bush["pos"].y, "br": bush["rot"], "ids": placed.map(func(e): return e["id"])}
+			"bx": bush["pos"].x, "bz": bush["pos"].y, "br": bush["rot"], "ids": placed.map(func(e): return e["id"]), "idle_kiln": k_idle["id"]}
 		var f := FileAccess.open(exp_path, FileAccess.WRITE)
 		f.store_string(JSON.stringify(expect))
 		f.close()
@@ -6454,6 +6526,8 @@ func _save_test(phase: String) -> void:
 			print("flight: loaded=", _loaded_items, " saved=", ex["flow"])
 		var ki2 = _entry_by_id(int(ex["lb"]))
 		res["machine_contents_saved"] = ki2 != null and factory.contents(ki2).values().reduce(func(a, b): return a + b, 0) == int(ex["kin"])
+		var kid = _entry_by_id(int(ex["idle_kiln"]))
+		res["last_recipe_saved"] = kid != null and str(factory.state(kid).get("last", "")) == "copper_ingot" and factory.input_items(kid) == ["copper_ore"]
 		res["belt_on_ports"] = bl2["la"] != null and (bl2["a"] as Vector2).distance_to(ports_of(_entry_by_id(bl2["la"]["id"]))[0]["pos"]) < 0.001
 		res["stores_back"] = int(inv.get("wood", 0)) == int(ex["wood"]) and int(ex["wood"]) > 0
 		var bush2 = _entry_by_id(int(ex["bush"]))

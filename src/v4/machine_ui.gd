@@ -1,41 +1,46 @@
 extends Node
 ## The machine panel, Satisfactory-style: tap a machine and this opens at the
-## bottom of the screen. Input slots (tap one to fill it from your stores), the
-## current item's progress, output slots (tap to take them into your stores),
-## rates per minute at the current speed, power, the Press's plates/rods
-## switch, Take all, Move and Remove. The machine gets an outline on the ground
-## so you can see which one it is.
+## bottom of the screen, without moving the view. One row shows what it's doing:
+## input -> progress arrow -> output, for the recipe it's actually on (a kiln
+## making iron shows ironsand and iron ingots, not copper or clay). Tap an input
+## to add from your stores, tap an output to take it. Take all, Move, Remove.
 
 const FX = preload("res://src/v4/factory.gd")
 const IL = preload("res://src/v4/island.gd")
 const PL = preload("res://src/v4/placer.gd")
-const TILE := Vector2(66, 74)
+const TILE_H := 58.0
+const COL_W := 74.0
+const ARROW_W := 60.0
+const LIGHT_TEAL := Color("#5fb8ad")
+const SLOT_BG := Color("#f6f2e8")
+const READY_BG := Color("#dcf1ea")
 
 var game
 var panel: PanelContainer
 var entry = null
 var title: Label
 var status_dot: Control
-var status: Label
+var status_pill: PanelContainer
+var status: Label            # the pill's word: Working / Waiting / Full / Off
 var set_row: HBoxContainer
 var set_plates: Button
 var set_rods: Button
-var io_box: VBoxContainer
-var in_line: HBoxContainer
-var in_row: HBoxContainer
-var out_row: HBoxContainer
-var prog_bar: Control
-var recipe_lbl: Label
+var flow: HBoxContainer
+var arrow: Control
+var time_lbl: Label
+var hint: Label
 var power_row: HBoxContainer
 var power_lbl: Label
 var take_all_btn: Button
 var move_btn: Button
 var remove_btn: Button
 var close_btn: Button
-var slots := {}            # "in:item" / "out:item" -> [tile button, count label, rate label]
-var _layout_key := ""      # which slots exist; rebuilt only when this changes
+var slots := {}            # "in:item" / "out:item" -> [tile button, count label, rate label, name label, badge]
+var rebuilds := 0          # how often the slots were rebuilt (tests: a mixed feed mustn't flicker)
+var _layout_key := ""
 var _t := 0.0
 var _prog := 0.0
+var _arrow_on := false
 var outline: MeshInstance3D
 var outline_mat: ShaderMaterial
 
@@ -56,74 +61,67 @@ func setup(g) -> void:
 	panel.visible = false
 	game.ui.add_child(panel)
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 8)
+	v.add_theme_constant_override("separation", 10)
 	panel.add_child(v)
-	# title row: status dot, name, close
-	var head := _row(6)
+	# name, a status pill, close
+	var head := _row(8)
 	status_dot = Control.new()
-	status_dot.custom_minimum_size = Vector2(12, 12)
+	status_dot.custom_minimum_size = Vector2(10, 10)
 	status_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	status_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	status_dot.draw.connect(func():
-		status_dot.draw_circle(Vector2(6, 6), 6.0, status_dot.get_meta("col", Color("#b8c0c0")))
-		status_dot.draw_circle(Vector2(4.3, 4.3), 1.8, Color(1, 1, 1, 0.5)))
-	head.add_child(status_dot)
+		status_dot.draw_circle(Vector2(5, 5), 5.0, status_dot.get_meta("col", Color("#b8c0c0"))))
+	status_pill = PanelContainer.new()
+	status_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	status_pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var pill_row := _row(5)
+	pill_row.add_child(status_dot)
+	status = game._t("strong")
+	pill_row.add_child(status)
+	status_pill.add_child(pill_row)
 	title = game._t("title")
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.clip_text = true
 	head.add_child(title)
-	close_btn = game._round_button(34, game.placer._ic_x, close)
+	head.add_child(status_pill)
+	close_btn = game._round_button(32, game.placer._ic_x, close)
 	head.add_child(close_btn)
 	v.add_child(head)
-	status = game._t("small")
-	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	status.custom_minimum_size = Vector2(280, 0)
-	v.add_child(status)
 	# the Press: plates or rods
 	set_row = _row(6)
-	set_row.add_child(game._t("caption", "IRON INTO"))
+	var mk: Label = game._t("caption", "MAKES")
+	set_row.add_child(mk)
 	set_plates = _seg_button("Plates", "plates")
 	set_rods = _seg_button("Rods", "rods")
 	set_row.add_child(set_plates)
 	set_row.add_child(set_rods)
 	v.add_child(set_row)
-	# inputs, progress, outputs
-	io_box = VBoxContainer.new()
-	io_box.add_theme_constant_override("separation", 6)
-	v.add_child(io_box)
-	in_line = _row(6)
-	var inc: Label = game._t("caption", "IN")
-	inc.custom_minimum_size = Vector2(30, 0)
-	in_line.add_child(inc)
-	in_row = _row(6)
-	in_line.add_child(in_row)
-	io_box.add_child(in_line)
-	var pl := _row(8)
-	prog_bar = Control.new()
-	prog_bar.custom_minimum_size = Vector2(110, 8)
-	prog_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	prog_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	prog_bar.draw.connect(func():
-		var r := Rect2(Vector2.ZERO, prog_bar.size)
-		prog_bar.draw_rect(r, Color(0.2, 0.3, 0.35, 0.12))
-		prog_bar.draw_rect(Rect2(Vector2.ZERO, Vector2(prog_bar.size.x * _prog, prog_bar.size.y)), Color("#5fb8ad")))
-	var pad := Control.new()
-	pad.custom_minimum_size = Vector2(30, 0)
-	pl.add_child(pad)
-	pl.add_child(prog_bar)
-	recipe_lbl = game._t("small")
-	recipe_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	recipe_lbl.clip_text = true
-	pl.add_child(recipe_lbl)
-	io_box.add_child(pl)
-	var out_line := _row(6)
-	var outc: Label = game._t("caption", "OUT")
-	outc.custom_minimum_size = Vector2(30, 0)
-	out_line.add_child(outc)
-	out_row = _row(6)
-	out_line.add_child(out_row)
-	io_box.add_child(out_line)
+	# input -> progress -> output
+	flow = _row(6)
+	flow.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_child(flow)
+	var ac := VBoxContainer.new()
+	ac.add_theme_constant_override("separation", 2)
+	ac.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	arrow = Control.new()
+	arrow.custom_minimum_size = Vector2(ARROW_W, TILE_H)
+	arrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	arrow.draw.connect(_draw_arrow)
+	ac.add_child(arrow)
+	time_lbl = game._t("caption")
+	time_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ac.add_child(time_lbl)
+	ac.set_meta("arrow", true)
+	flow.add_child(ac)
+	# one short line, only when it isn't simply working
+	hint = game._t("small")
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.custom_minimum_size = Vector2(260, 0)
+	v.add_child(hint)
 	# power
 	power_row = _row(5)
+	power_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	var bolt := Control.new()
 	bolt.custom_minimum_size = Vector2(12, 14)
 	bolt.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -132,7 +130,7 @@ func setup(g) -> void:
 	power_lbl = game._t("small")
 	power_row.add_child(power_lbl)
 	v.add_child(power_row)
-	# actions: Take all and Move on the left, Remove well away on the right
+	# Take all and Move on the left, Remove well away on the right
 	var foot := _row(8)
 	take_all_btn = game._menu_button("Take all", game.TEAL, Color("#e6f4f0"))
 	take_all_btn.pressed.connect(_take_all)
@@ -170,6 +168,7 @@ func _row(sep: int) -> HBoxContainer:
 
 func _seg_button(text: String, value: String) -> Button:
 	var b: Button = game._menu_button(text, game.TEAL, Color("#eef3f1"))
+	b.custom_minimum_size = Vector2(0, 30)
 	b.toggle_mode = true
 	b.add_theme_stylebox_override("pressed", game._soft(Color("#bfe6dc"), 12, 1))
 	b.add_theme_stylebox_override("hover_pressed", game._soft(Color("#bfe6dc"), 12, 1))
@@ -185,6 +184,7 @@ func is_open() -> bool:
 	return panel.visible and entry != null
 
 
+## Open on a machine. The view stays exactly where it is.
 func open(e: Dictionary) -> void:
 	game._close_overlays("machine")
 	game._deselect()
@@ -200,7 +200,6 @@ func open(e: Dictionary) -> void:
 	outline.rotation = Vector3(0, -e["rot"], 0)
 	outline.visible = true
 	refresh(true)
-	_bring_into_view.call_deferred()
 
 
 func close() -> void:
@@ -211,21 +210,6 @@ func close() -> void:
 	outline.visible = false
 	if game.view_slider_box and game.dock and game.dock.visible and game.drawer_open == "":
 		game.view_slider_box.visible = true
-
-
-## If the machine sits under the panel, glide the view so it shows above it.
-func _bring_into_view() -> void:
-	if entry == null:
-		return
-	var p3 := Vector3(entry["pos"].x, entry["y"] + 0.5, entry["pos"].y)
-	if game.cam.is_position_behind(p3):
-		return
-	var sp: Vector2 = game.cam.unproject_position(p3)
-	var top := panel.get_global_rect().position.y
-	if sp.y > top - 40.0:
-		var b: Basis = game.cam.global_transform.basis
-		var fwd := Vector3(-b.z.x, 0, -b.z.z).normalized()
-		game.target = Vector3(entry["pos"].x, game.pad_y, entry["pos"].y) - fwd * game.cur_dist * 0.22
 
 
 func _process(dt: float) -> void:
@@ -240,11 +224,11 @@ func _process(dt: float) -> void:
 		refresh(false)
 	else:
 		_prog = game.factory.progress(entry) if game.factory.is_machine(entry) else 0.0
-		prog_bar.queue_redraw()
+		arrow.queue_redraw()
 
 
-## Rebuild the slots only when which items it handles changes; otherwise just
-## update numbers (so a tap never lands on a button that's being replaced).
+## Rebuild the tiles only when which items it shows changes (in recipe order, so
+## they never swap places); otherwise just update the numbers.
 func refresh(force: bool) -> void:
 	if entry == null:
 		return
@@ -253,106 +237,167 @@ func refresh(force: bool) -> void:
 	var mach: bool = fac.is_machine(e)
 	title.text = game.NAMES.get(e["key"], e["key"].capitalize())
 	set_row.visible = e["key"] == "constructor"
-	io_box.visible = mach
+	flow.visible = mach
 	take_all_btn.visible = mach
+	status_pill.visible = mach
 	remove_btn.visible = not (e["key"] in PL.KEEP)
 	if not mach:
 		# the Tide Mill: what it makes and what's being used
-		status_dot.visible = false
-		status.text = fac.mill_text(e) + ". More power the higher the tide."
+		hint.visible = true
+		hint.text = fac.mill_text(e) + ". More power the higher the tide."
 		power_row.visible = false
 		return
-	status_dot.visible = true
-	status_dot.set_meta("col", game.STATE_COLS.get(fac.state_of(e), Color("#b8c0c0")))
+	var st: String = fac.state_of(e)
+	var col: Color = game.STATE_COLS.get(st, Color("#b8c0c0"))
+	status.text = {"working": "Working", "waiting": "Waiting", "full": "Full", "off": "Off"}.get(st, "Idle")
+	status_dot.set_meta("col", col)
 	status_dot.queue_redraw()
-	status.text = fac.status_of(e)
+	if status_pill.get_meta("col", Color.BLACK) != col:
+		status_pill.set_meta("col", col)
+		var ps: StyleBoxFlat = game._soft(Color(col, 0.16), 11, 0)
+		ps.content_margin_left = 9
+		ps.content_margin_right = 10
+		ps.content_margin_top = 3
+		ps.content_margin_bottom = 3
+		status_pill.add_theme_stylebox_override("panel", ps)
 	if e["key"] == "constructor":
 		var cur: String = fac.state(e)["set"]
 		set_plates.set_pressed_no_signal(cur == "plates")
 		set_rods.set_pressed_no_signal(cur == "rods")
 	var ins: Array = fac.input_items(e)
 	var outs: Array = fac.output_items(e)
-	var key := "|".join(ins) + ">" + "|".join(outs)
+	var key: String = str(e["key"]) + ":" + "|".join(ins) + ">" + "|".join(outs)
 	if force or key != _layout_key:
 		_layout_key = key
-		_rebuild_slots(ins, outs)
+		_rebuild(e, ins, outs)
 	var rates: Dictionary = fac.io_rates(e)
+	var r = fac.current_recipe(e)
 	for it in ins:
 		var sl: Array = slots["in:" + it]
-		(sl[1] as Label).text = "%d/%d" % [fac.in_count(e, it), FX.IN_MAX]
-		(sl[2] as Label).text = ("%d/min" % int(round(rates["in"][it]))) if rates["in"].has(it) else ""
+		var n: int = fac.in_count(e, it)
+		var active: bool = r != null and (r["in"] as Dictionary).has(it)
+		(sl[1] as Label).text = str(n)
+		(sl[2] as Label).text = _rate(rates["in"][it]) if active and rates["in"].has(it) else ""
+		(sl[0] as Control).modulate.a = 1.0 if active or n > 0 else 0.55
+		# "+": you have some to add and it has room
+		(sl[4] as Control).visible = int(game.inv.get(it, 0)) > 0 and fac.accepts(e, it)
 	for it2 in outs:
 		var sl2: Array = slots["out:" + it2]
-		(sl2[1] as Label).text = "%d/%d" % [fac.out_count(e, it2), FX.OUT_MAX]
-		(sl2[2] as Label).text = ("%d/min" % int(round(rates["out"][it2]))) if rates["out"].has(it2) else ""
-	in_line.visible = not ins.is_empty()
+		var n2: int = fac.out_count(e, it2)
+		(sl2[1] as Label).text = str(n2)
+		var made_now: bool = rates["out"].has(it2) and (r == null or (r["out"] as Dictionary).has(it2))
+		(sl2[2] as Label).text = _rate(rates["out"][it2]) if made_now else ""
+		_set_ready(sl2[0], n2 > 0)
+		(sl2[0] as Control).modulate.a = 1.0 if made_now or n2 > 0 else 0.55
 	_prog = fac.progress(e)
-	prog_bar.queue_redraw()
-	recipe_lbl.text = _recipe_text(e)
+	_arrow_on = st == "working"
+	arrow.queue_redraw()
+	time_lbl.text = _time_text(e)
+	hint.text = _hint(e, st)
+	hint.visible = hint.text != ""
 	var pw: String = fac.power_text(e)
 	power_lbl.text = pw
 	power_row.visible = pw != ""
-	var held: Dictionary = fac.contents(e)
-	take_all_btn.disabled = held.is_empty()
+	var m: Dictionary = fac.state(e)
+	var held: bool = not m["out"].is_empty()
+	for it3 in m["in"]:
+		held = held or int(m["in"][it3]) > 0
+	take_all_btn.disabled = not held   # what's waiting in its slots (a running craft isn't)
 
 
-func _recipe_text(e: Dictionary) -> String:
+func _rate(per_min: float) -> String:
+	if absf(per_min - roundf(per_min)) < 0.05:
+		return "%d/min" % int(roundf(per_min))
+	return "%.1f/min" % per_min
+
+
+## Seconds per item at the current speed, under the arrow.
+func _time_text(e: Dictionary) -> String:
 	var fac = game.factory
+	var mult: float = fac.mult_of(e)
 	match e["key"]:
 		"miner":
 			var nd = fac.node_under(e)
 			if nd == null:
-				return "Not on a node"
-			return "%s%s node, every %.1f s" % ["Rich " if nd["rich"] else "", IL.NODE_NAMES[nd["type"]].to_lower(), (FX.RICH_TIME if nd["rich"] else FX.DRILL_TIME) / fac.mult_of(e)]
+				return ""
+			return "%.1f s" % ((FX.RICH_TIME if nd["rich"] else FX.DRILL_TIME) / mult)
 		"woodcutter":
 			var n: int = fac.trees_near(e)
-			return "%d trees nearby%s" % [n, (", every %.1f s" % (FX.WOODCUT_TIME / minf(1.0, n / 4.0) / fac.mult_of(e))) if n > 0 else ""]
+			return ("%.1f s" % (FX.WOODCUT_TIME / minf(1.0, n / 4.0) / mult)) if n > 0 else ""
+	var r = fac.current_recipe(e)
+	return ("%.1f s" % (float(r["time"]) / mult)) if r != null else ""
+
+
+## One plain line when it isn't simply working.
+func _hint(e: Dictionary, st: String) -> String:
+	var fac = game.factory
+	match st:
+		"working":
+			return ""
+		"off":
+			return fac.status_of(e)
+		"full":
+			return "Output full. Tap it to take, or run a conveyor from its output."
 	var r = fac.current_recipe(e)
 	if r == null:
-		return ""
-	var a := []
+		return fac.status_of(e)
+	var need := []
+	var have := false
 	for it in r["in"]:
-		a.append("%d %s" % [r["in"][it], FX.ITEMS[it][0].to_lower()])
-	var b := []
-	for it2 in r["out"]:
-		b.append("%d %s" % [r["out"][it2], FX.ITEMS[it2][0].to_lower()])
-	return "%s -> %s, %.1f s" % [", ".join(a), ", ".join(b), float(r["time"]) / fac.mult_of(e)]
+		need.append(FX.ITEMS[it][0].to_lower())
+		have = have or int(game.inv.get(it, 0)) > 0
+	return "Needs %s.%s" % [" and ".join(need), " Tap it to add some from your stores." if have else " Bring it by conveyor."]
 
 
-func _rebuild_slots(ins: Array, outs: Array) -> void:
-	for c in in_row.get_children():
-		in_row.remove_child(c)
-		c.queue_free()
-	for c2 in out_row.get_children():
-		out_row.remove_child(c2)
-		c2.queue_free()
+func _rebuild(e: Dictionary, ins: Array, outs: Array) -> void:
+	rebuilds += 1
+	for c in flow.get_children():
+		if not c.has_meta("arrow"):
+			flow.remove_child(c)
+			c.queue_free()
 	slots.clear()
+	var cols := maxi(ins.size(), 1) + outs.size()
+	var avail: float = game.ui.size.x - 2.0 * game.EDGE - 24.0 - ARROW_W - 6.0 * cols
+	var w := clampf(avail / float(cols), 46.0, COL_W)
+	var before := 0
+	if ins.is_empty():
+		# drills and huts: where it comes from, instead of an input slot
+		flow.add_child(_source(e, w))
+		flow.move_child(flow.get_child(flow.get_child_count() - 1), 0)
+		before = 1
 	for it in ins:
-		var t := _tile(it, "fill")
+		var t := _tile(it, w, false)
 		t[0].pressed.connect(_fill.bind(it))
-		in_row.add_child(t[0])
+		flow.add_child(t[5])
+		flow.move_child(t[5], before)
+		before += 1
 		slots["in:" + it] = t
 	for it2 in outs:
-		var t2 := _tile(it2, "take")
+		var t2 := _tile(it2, w, true)
 		t2[0].pressed.connect(_take.bind(it2))
-		out_row.add_child(t2[0])
+		flow.add_child(t2[5])
 		slots["out:" + it2] = t2
 
 
-## A slot: the item's icon, how many are in it, and its rate. A button.
-func _tile(item: String, verb: String) -> Array:
+## A slot column: the tile (icon and count; a button), the item's name, its rate.
+func _tile(item: String, w: float, is_out: bool) -> Array:
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 1)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.custom_minimum_size = Vector2(w, 0)
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = TILE
-	for st in ["normal", "hover"]:
-		b.add_theme_stylebox_override(st, game._soft(Color("#f6f2e8"), 12, 0))
+	b.custom_minimum_size = Vector2(w, TILE_H)
+	for st in ["normal", "hover", "disabled"]:
+		b.add_theme_stylebox_override(st, game._soft(SLOT_BG, 12, 0))
 	b.add_theme_stylebox_override("pressed", game._soft(Color("#e6f4f0"), 12, 0))
-	b.add_theme_stylebox_override("disabled", game._soft(Color("#f6f2e8"), 12, 0))
 	b.button_down.connect(game._tick)
+	b.set_meta("ready", false)
+	col.add_child(b)
 	var v := VBoxContainer.new()
 	v.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	v.alignment = BoxContainer.ALIGNMENT_CENTER
-	v.add_theme_constant_override("separation", 0)
+	v.add_theme_constant_override("separation", 1)
 	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	b.add_child(v)
 	var ic: Control = game._item_icon(item, 24)
@@ -361,12 +406,80 @@ func _tile(item: String, verb: String) -> Array:
 	var cnt: Label = game._t("strong")
 	cnt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(cnt)
+	# "+" on an input you can add to from your stores
+	var badge := Control.new()
+	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge.custom_minimum_size = Vector2(16, 16)
+	badge.size = Vector2(16, 16)
+	badge.position = Vector2(w - 19, 3)
+	badge.visible = false
+	badge.draw.connect(func():
+		badge.draw_circle(Vector2(8, 8), 8.0, LIGHT_TEAL)
+		badge.draw_line(Vector2(4.5, 8), Vector2(11.5, 8), Color.WHITE, 2.0, true)
+		badge.draw_line(Vector2(8, 4.5), Vector2(8, 11.5), Color.WHITE, 2.0, true))
+	if not is_out:
+		b.add_child(badge)
+	var nm: Label = game._t("caption", FX.ITEMS[item][0])
+	nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	nm.clip_text = true
+	nm.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	nm.custom_minimum_size = Vector2(w, 0)
+	col.add_child(nm)
 	var rate: Label = game._t("caption")
+	rate.add_theme_color_override("font_color", game.TEAL)
 	rate.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	v.add_child(rate)
-	b.set_meta("verb", verb)
+	col.add_child(rate)
 	b.tooltip_text = FX.ITEMS[item][0]
-	return [b, cnt, rate]
+	return [b, cnt, rate, nm, badge, col]
+
+
+## Outputs with something waiting turn soft green: tap to take.
+func _set_ready(b: Button, on: bool) -> void:
+	if bool(b.get_meta("ready", false)) == on:
+		return
+	b.set_meta("ready", on)
+	for st in ["normal", "hover", "disabled"]:
+		b.add_theme_stylebox_override(st, game._soft(READY_BG if on else SLOT_BG, 12, 0))
+
+
+## Where a drill or woodcutter gets its things from (not a slot, just a card).
+func _source(e: Dictionary, w: float) -> Control:
+	var fac = game.factory
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 1)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(w, TILE_H)
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var cs: StyleBoxFlat = game._soft(Color(SLOT_BG, 0.55), 12, 0)
+	card.add_theme_stylebox_override("panel", cs)
+	var l: Label = game._t("caption")
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	if e["key"] == "miner":
+		var nd = fac.node_under(e)
+		if nd == null:
+			l.text = "NO NODE" if fac.drill_item(e) == "" else "NODE"
+		else:
+			l.text = "RICH\nNODE" if nd["rich"] else "NODE"
+	else:
+		var n: int = fac.trees_near(e)
+		l.text = "%d TREE%s\nNEARBY" % [n, "" if n == 1 else "S"]
+	card.add_child(l)
+	col.add_child(card)
+	return col
+
+
+func _draw_arrow() -> void:
+	var w := arrow.size.x
+	var y := TILE_H * 0.5
+	var track := Color(0.2, 0.3, 0.35, 0.14)
+	arrow.draw_line(Vector2(3, y), Vector2(w - 9, y), track, 5.0, true)
+	if _prog > 0.0:
+		arrow.draw_line(Vector2(3, y), Vector2(3 + (w - 12) * _prog, y), LIGHT_TEAL, 5.0, true)
+	arrow.draw_colored_polygon(PackedVector2Array([Vector2(w - 12, y - 7), Vector2(w - 1, y), Vector2(w - 12, y + 7)]),
+		LIGHT_TEAL if _arrow_on else Color(0.2, 0.3, 0.35, 0.22))
 
 
 func _fill(item: String) -> void:

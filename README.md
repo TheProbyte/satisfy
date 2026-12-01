@@ -8,17 +8,27 @@ stops any miners on them, while kelp beds only yield when they are under water.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.16 (portrait)
+## Current build: v0.17 (portrait)
 
-**Machine panels.** Tap any machine (drill, woodcutter, kiln, press, sawmill, Tide Mill) and its panel
-opens at the bottom, Satisfactory-style; the machine gets an outline on the ground.
-- **IN** slots: what it takes, how many it holds, and the rate per minute. **Tap an input slot to fill
-  it from your stores** (same rules as a conveyor), so hand-chopped wood can feed a Sawmill.
-- A progress bar with the recipe (inputs -> outputs, seconds at the current speed).
-- **OUT** slots with counts and rates. **Tap one to take its items into your stores**, or **Take all**
-  (whatever's waiting in its slots; a craft already under way carries on).
-- The Press's **Plates / Rods** switch, its power and speed, **Move** and **Remove** (kept apart).
-- Tap open ground (or the X) to close it. Other buildings still get the small bubble.
+**Simpler machine panels.** Tap a machine and its panel opens at the bottom; the view stays where it
+is. One row, like Satisfactory: **input -> progress arrow -> output**, for the recipe it's actually
+running. A kiln making iron shows ironsand and iron ingots only, not copper or clay.
+- Each slot shows the item, how many are in it, and its rate per minute at the current speed; the
+  arrow fills as it works, with the seconds per item under it.
+- **Tap the input** to add from your stores (a small **+** shows when you can). **Tap the output** to
+  take it (it turns green when there's something to take). **Take all** empties both.
+- A status pill (Working / Waiting / Full / Off) and, only when it isn't working, one short line on
+  what it needs. Power shows when it's on a drive shaft.
+- When it's idle it shows what it made last (remembered in your save). A brand-new kiln shows
+  ironsand, or the first recipe you have the ingredients for. A mixed feed shows both inputs, and the
+  tiles stay put while it works through them.
+- Drills and woodcutters show where their things come from (the node, or trees nearby).
+- The Press keeps its **Plates / Rods** switch; **Move** and **Remove** at the bottom.
+
+## v0.16
+
+Machine panels first appeared (tap to take outputs, tap inputs to fill from your stores, Take all).
+Hand-filling means hand-chopped wood can feed a Sawmill.
 
 **Feel:** dragging a conveyor or shaft gives a light tick for every tile it grows and a firmer one
 when it clicks onto a port or knob.

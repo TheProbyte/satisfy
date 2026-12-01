@@ -17,6 +17,7 @@ const SPACING := 0.45       # gap between items on a belt
 const TICK := 0.1
 const IN_MAX := 6           # items a machine holds per input
 const OUT_MAX := 4          # finished items a machine holds before it waits
+const SEEN_FOR := 12.0     # seconds an item stays on the panel after it was last used
 
 const ITEMS := {
 	"wood": ["Wood", Color("#b07a4a")],
@@ -94,6 +95,7 @@ var game
 var free_build := false      # tests and the demo factory build without paying
 var unlocked := {}           # key -> true
 var _acc := 0.0
+var clock := 0.0          # factory time (seconds), for "used lately"
 var _pool := {}              # item -> [MeshInstance3D] waiting to be reused
 var _meshes := {}
 var produced := {}           # item -> count made (drills, woodcutters, crafting)
@@ -297,6 +299,13 @@ func _start_craft(e: Dictionary, m: Dictionary) -> bool:
 				m["in"][it] = int(m["in"][it]) - int(r["in"][it])
 			m["busy"] = r
 			m["prog"] = 0.0
+			m["last"] = (r["out"] as Dictionary).keys()[0]   # what the panel shows when it's idle
+			if not m.has("seen"):
+				m["seen"] = {}
+			for it2 in r["in"]:
+				m["seen"][it2] = clock
+			for it3 in r["out"]:
+				m["seen"][it3] = clock
 			return true
 	return false
 
@@ -381,23 +390,28 @@ func cycle_setting(e: Dictionary) -> void:
 # ---------------------------------------------------------------------------
 # The machine panel: what goes in and out, by hand
 # ---------------------------------------------------------------------------
-## Input kinds the machine can take right now (unlocked, chosen recipes), in recipe order.
+## Input kinds for the panel, in recipe order: the recipe it's on (or would
+## run next) plus anything else actually sitting in it. Nothing it isn't using.
 func input_items(e: Dictionary) -> Array:
 	var out := []
-	if not is_machine(e):
+	if not is_machine(e) or not RECIPES.has(e["key"]):
 		return out
-	for r in _recipes_for(e):
+	var m := state(e)
+	var cur = current_recipe(e)
+	for r in RECIPES[e["key"]]:
 		for it in r["in"]:
-			if not out.has(it):
+			if not out.has(it) and (r == cur or int(m["in"].get(it, 0)) > 0 or _recent(m, it)):
 				out.append(it)
 	return out
 
 
-## Output kinds it can make right now (drills and huts: their one product).
+## Output kinds for the panel: what the current recipe makes (drills and huts:
+## their one product) plus anything finished that's still waiting in it.
 func output_items(e: Dictionary) -> Array:
 	var out := []
 	if not is_machine(e):
 		return out
+	var m := state(e)
 	match e["key"]:
 		"miner":
 			var it := drill_item(e)
@@ -406,15 +420,21 @@ func output_items(e: Dictionary) -> Array:
 		"woodcutter":
 			out.append("wood")
 		_:
-			for r in _recipes_for(e):
+			var cur = current_recipe(e)
+			for r in RECIPES[e["key"]]:
 				for it2 in r["out"]:
-					if not out.has(it2):
+					if not out.has(it2) and (r == cur or m["out"].has(it2) or _recent(m, it2)):
 						out.append(it2)
-	# anything already finished stays listed (e.g. after switching the Press)
-	for it3 in state(e)["out"]:
+	for it3 in m["out"]:
 		if not out.has(it3):
 			out.append(it3)
 	return out
+
+
+## Used in the last few seconds (a mixed feed alternates recipes; this keeps
+## its tiles from popping in and out between crafts).
+func _recent(m: Dictionary, item: String) -> bool:
+	return m.has("seen") and m["seen"].has(item) and clock - float(m["seen"][item]) < SEEN_FOR
 
 
 func in_count(e: Dictionary, item: String) -> int:
@@ -479,23 +499,40 @@ func take_all(e: Dictionary) -> Dictionary:
 	return got
 
 
-## The recipe it's on, or would start next (null if none).
+## The recipe the panel shows: the one it's making; else the one with the most
+## inputs waiting; else what it made last; else (a new machine) the first one
+## you have the ingredients for in your stores; else its first recipe.
 func current_recipe(e: Dictionary) -> Variant:
 	if not RECIPES.has(e["key"]):
 		return null
 	var m := state(e)
 	if m["busy"] != null:
 		return m["busy"]
+	var can := _recipes_for(e)
+	if can.is_empty():
+		return null
 	var best = null
-	var best_n := -1
-	for r in _recipes_for(e):
+	var best_n := 0
+	for r in can:
 		var n := 0
 		for it in r["in"]:
 			n += int(m["in"].get(it, 0))
 		if n > best_n:
 			best_n = n
 			best = r
-	return best
+	if best != null:
+		return best
+	var last := str(m.get("last", ""))
+	for r2 in can:
+		if (r2["out"] as Dictionary).has(last):
+			return r2
+	for r3 in can:
+		var have := true
+		for it2 in r3["in"]:
+			have = have and int(game.inv.get(it2, 0)) >= int(r3["in"][it2])
+		if have:
+			return r3
+	return can[0]
 
 
 ## How far along the current item is, 0..1.
@@ -655,6 +692,7 @@ func _feed_outputs() -> void:
 ## Advance the whole factory by dt seconds (the game calls this every frame;
 ## tests call it directly to fast-forward).
 func step(dt: float) -> void:
+	clock += dt
 	_move_items(dt)
 	_acc += dt
 	while _acc >= TICK:
