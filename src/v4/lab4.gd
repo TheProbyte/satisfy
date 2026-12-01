@@ -2940,6 +2940,7 @@ func _toggle_stores() -> void:
 	_close_overlays("stores")
 	stores_sheet.visible = not was
 	if stores_sheet.visible:
+		stores_sheet.move_to_front()   # above the view-tilt slider
 		stores_sheet.offset_top = top_panels_bottom() + 8.0
 		_refresh_stores()
 

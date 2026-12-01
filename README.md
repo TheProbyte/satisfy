@@ -18,6 +18,10 @@ No combat. You build, optimise, and expand.
   whether it's working, waiting, full or off.
 - **Zoom toward the mouse:** the wheel zooms in on whatever is under the cursor.
 - **Settings (PC):** a **UI size** (Small / Normal / Large) and a **Controls** list.
+- v0.25.1 fixes: taking a splitter or merger down isn't put on the undo list (it heals the belt,
+  so there's nothing to put back; drag a new branch instead); "Ask for another" answers as soon as
+  you press it; a skipped order is saved; an island that had already shipped Lantern gets NEW
+  badges for the Assembler and Foundry; the Stores open above the tilt slider.
 
 ## v0.24 (portrait, and now PC)
 
