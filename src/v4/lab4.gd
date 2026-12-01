@@ -7790,7 +7790,8 @@ func _panel_test() -> void:
 	machine_ui.refresh(false)
 	var ing0 := int(inv.get("iron_ingot", 0))
 	await _press(machine_ui.slots["out:iron_ingot"][0])
-	res["slot_takes_to_stores"] = int(inv.get("iron_ingot", 0)) == ing0 + 3 and m["out"].is_empty()
+	# (its output belt may carry some off first under load: the tap takes whatever is waiting)
+	res["slot_takes_to_stores"] = int(inv.get("iron_ingot", 0)) > ing0 and int(inv.get("iron_ingot", 0)) <= ing0 + 3 and m["out"].is_empty()
 	# fill an input from the stores, up to what it holds
 	inv["ironsand"] = 20
 	machine_ui.refresh(false)
