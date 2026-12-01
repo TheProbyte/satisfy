@@ -81,7 +81,7 @@ const MACHINES := ["miner", "woodcutter", "smelter", "constructor", "sawmill", "
 
 ## Building costs (paid from the stores, refunded in full when taken down).
 const COSTS := {
-	"miner": {"wood": 6, "stone": 4},
+	"miner": {"iron_ingot": 3, "wood": 4, "stone": 2},
 	"smelter": {"stone": 8, "wood": 4},
 	"woodcutter": {"wood": 8, "stone": 2},
 	"constructor": {"wood": 6, "stone": 4, "iron_ingot": 6},
@@ -91,7 +91,8 @@ const COSTS := {
 	"lamp": {"wood": 2, "iron_ingot": 1},
 	"laundry": {"wood": 1, "fiber": 2},
 	"tidemill": {"plank": 16, "brick": 10, "iron_plate": 6},
-	"gearbox": {"iron_plate": 2, "plank": 1},
+	"gearbox": {"wood": 4, "stone": 2},
+	"burner": {"wood": 6, "stone": 6},
 	"assembler": {"iron_plate": 8, "brick": 6, "plank": 6},
 	"foundry": {"brick": 16, "iron_plate": 6, "stone": 10},
 	"flag": {"plank": 2, "fiber": 3},
@@ -114,14 +115,20 @@ const SHAFT_TILES_PER_PLANK := 2.0
 ## shafts run up to twice as fast. Unpowered machines just run at base speed,
 ## and a network that's short slows everything on it evenly (never below base).
 const MILL_MAX := 8.0
-const MILL_MIN_SHARE := 0.4       # at low water a mill still gives 40%
+const MILL_MIN_SHARE := 0.6       # at low water a mill still gives 60% (the tide never makes things annoying)
+## The Wood Burner: early power from wood you chop. It burns one log at a time,
+## and only while something on its shafts is actually making something.
+const BURNER_POWER := 4.0
+const BURN_TIME := 10.0           # seconds a log lasts
+const BURNER_MAX := 10            # logs it holds
 const DRAW := {"miner": 1.0, "woodcutter": 1.0, "smelter": 2.0, "constructor": 2.0, "sawmill": 2.0, "assembler": 2.0, "foundry": 3.0}
 const BELT_TILES_PER_WOOD := 2.0
 ## What a fresh island's supply crate holds.
 const START_STORES := {"wood": 12, "stone": 8}
 
 ## Built from the start; everything else comes with a shipment.
-const START_UNLOCKS := ["miner", "smelter", "woodcutter", "belt", "foundation", "lamp", "tree", "palm", "bush", "rock", "laundry", "splitter", "merger"]
+const START_UNLOCKS := ["miner", "smelter", "woodcutter", "belt", "foundation", "lamp", "tree", "palm", "bush", "rock", "laundry", "splitter", "merger",
+	"burner", "shaft", "gearbox"]
 
 var game
 var free_build := false      # tests and the demo factory build without paying
@@ -262,8 +269,14 @@ func _recipes_for(e: Dictionary) -> Array:
 	return out
 
 
+func is_burner(e: Dictionary) -> bool:
+	return e["key"] == "burner"
+
+
 ## Would this machine take one more of `item` right now?
 func accepts(e: Dictionary, item: String) -> bool:
+	if is_burner(e):
+		return item == "wood" and int(state(e)["in"].get("wood", 0)) < BURNER_MAX
 	if not is_machine(e):
 		return false
 	var m := state(e)
@@ -275,12 +288,13 @@ func accepts(e: Dictionary, item: String) -> bool:
 
 func _tick_machine(e: Dictionary, dt0: float) -> void:
 	var m := state(e)
-	var dt := dt0 * mult_of(e)   # powered machines run faster
-	if e["key"] in POWER_ONLY:
-		var share := mult_of(e) - 1.0
+	var dt := dt0
+	if needs_power(e):
+		# no power, no work; short of power, slower
+		var share := mult_of(e)
 		if share < 0.02:
 			m["working"] = false
-			m["status"] = "Needs power: run a drive shaft to it from a Tide Mill"
+			m["status"] = power_need_text(e)
 			m["state"] = "off"
 			return
 		dt = dt0 * share
@@ -382,7 +396,7 @@ func _produce(e: Dictionary, m: Dictionary, item: String, period: float, dt: flo
 
 ## What a machine makes per minute at its current speed ({item: rate}).
 func rate_per_min(e: Dictionary) -> Dictionary:
-	var mult := mult_of(e)
+	var mult := shown_speed(e)
 	var out := {}
 	match e["key"]:
 		"miner":
@@ -423,12 +437,16 @@ func recipes_info(e: Dictionary) -> Array:
 
 
 func state_of(e: Dictionary) -> String:
+	if is_burner(e):
+		return state(e).get("state", "off")
 	if not is_machine(e):
 		return ""
 	return state(e).get("state", "idle")
 
 
 func status_of(e: Dictionary) -> String:
+	if is_burner(e):
+		return str(state(e).get("status", "Out of wood - give it some"))
 	if not is_machine(e):
 		return ""
 	return state(e)["status"]
@@ -509,7 +527,7 @@ func _recent(m: Dictionary, item: String) -> bool:
 
 
 func in_count(e: Dictionary, item: String) -> int:
-	return int(state(e)["in"].get(item, 0)) if is_machine(e) else 0
+	return int(state(e)["in"].get(item, 0)) if is_machine(e) or is_burner(e) else 0
 
 
 func out_count(e: Dictionary, item: String) -> int:
@@ -556,7 +574,7 @@ func take_out(e: Dictionary, item: String = "") -> Dictionary:
 ## Take everything waiting in its slots (a craft already under way carries on).
 func take_all(e: Dictionary) -> Dictionary:
 	var got := take_out(e)
-	if not is_machine(e):
+	if not is_machine(e) and not is_burner(e):
 		return got
 	var m := state(e)
 	for it in m["in"]:
@@ -606,8 +624,10 @@ func current_recipe(e: Dictionary) -> Variant:
 	return can[0]
 
 
-## How far along the current item is, 0..1.
+## How far along the current item is, 0..1 (a burner: how much log is left).
 func progress(e: Dictionary) -> float:
+	if is_burner(e):
+		return clampf(float(state(e).get("burn", 0.0)) / BURN_TIME, 0.0, 1.0)
 	if not is_machine(e):
 		return 0.0
 	var m := state(e)
@@ -630,7 +650,7 @@ func io_rates(e: Dictionary) -> Dictionary:
 	if r == null:
 		res["out"] = rate_per_min(e)   # drills and huts
 		return res
-	var mult := mult_of(e)
+	var mult := shown_speed(e)
 	for it in r["in"]:
 		res["in"][it] = 60.0 / float(r["time"]) * int(r["in"][it]) * mult
 	for it2 in r["out"]:
@@ -859,7 +879,7 @@ var _net_of := {}        # entry id -> net
 func cost_of_shaft(length: float) -> Dictionary:
 	if free_build:
 		return {}
-	return {"plank": maxi(1, int(ceil(length / SHAFT_TILES_PER_PLANK)))}
+	return {"wood": maxi(1, int(ceil(length / SHAFT_TILES_PER_PLANK)))}
 
 
 ## How much a mill makes right now (0..MILL_MAX), from the tide height.
@@ -890,13 +910,15 @@ func _rebuild_nets() -> void:
 				groups[r] = {}
 			groups[r][id] = true
 	for r in groups:
-		var net := {"ids": groups[r].keys(), "mills": [], "users": [], "gen": 0.0, "use": 0.0, "s": 0.0, "shafts": []}
+		var net := {"ids": groups[r].keys(), "mills": [], "burners": [], "users": [], "gen": 0.0, "use": 0.0, "s": 0.0, "shafts": []}
 		for id in net["ids"]:
 			var e = game._entry_by_id(id)
 			if e == null:
 				continue
 			if e["key"] == "tidemill":
 				net["mills"].append(e)
+			elif e["key"] == "burner":
+				net["burners"].append(e)
 			elif DRAW.has(e["key"]):
 				net["users"].append(e)
 			_net_of[id] = net
@@ -912,35 +934,111 @@ func _power_tick() -> void:
 		_rebuild_nets()
 	var out := mill_output()
 	for net in nets:
-		net["gen"] = out * net["mills"].size()
+		var fueled := 0
+		for b in net["burners"]:
+			if burner_fueled(b):
+				fueled += 1
+		net["gen"] = out * net["mills"].size() + BURNER_POWER * fueled
 		var use := 0.0
 		for e in net["users"]:
-			if e.has("m") and (e["m"]["working"] or e["m"]["busy"] != null):
+			# only machines actually making something draw (one stuck on a full output doesn't)
+			if e.has("m") and e["m"]["working"]:
 				use += DRAW[e["key"]]
 		net["use"] = use
-		net["s"] = 0.0 if net["mills"].is_empty() else (1.0 if use <= 0.0 else minf(1.0, net["gen"] / use))
+		net["s"] = 0.0 if net["gen"] <= 0.0 else (1.0 if use <= 0.0 else minf(1.0, net["gen"] / use))
+		for b2 in net["burners"]:
+			_burn(b2, use > 0.0)
 		for sh in net["shafts"]:
-			sh["s"] = net["s"] if not net["mills"].is_empty() else 0.0
+			sh["s"] = net["s"]
+	# burners on no shaft at all sit idle
+	for e2 in game.placed:
+		if e2["key"] == "burner" and not _net_of.has(e2["id"]):
+			_burn(e2, false)
 
 
-## Speed multiplier for a machine: 1 unpowered, up to 2 with plenty of power.
+func burner_fueled(b: Dictionary) -> bool:
+	var m := state(b)
+	return float(m.get("burn", 0.0)) > 0.0 or int(m["in"].get("wood", 0)) > 0
+
+
+## A burner keeps its log going only while something it powers is working.
+func _burn(b: Dictionary, needed: bool) -> void:
+	var m := state(b)
+	var burn := float(m.get("burn", 0.0))
+	if needed:
+		burn -= TICK
+		if burn <= 0.0:
+			if int(m["in"].get("wood", 0)) > 0:
+				m["in"]["wood"] = int(m["in"]["wood"]) - 1
+				burn += BURN_TIME
+			else:
+				burn = 0.0
+	m["burn"] = burn
+	m["working"] = needed and burn > 0.0
+	if not burner_fueled(b):
+		m["status"] = "Out of wood - give it some"
+		m["state"] = "off"
+	elif not _net_of.has(b["id"]):
+		m["status"] = "Run a drive shaft from it to a machine"
+		m["state"] = "waiting"
+	elif needed:
+		m["status"] = "Burning: %d power" % int(BURNER_POWER)
+		m["state"] = "working"
+	else:
+		m["status"] = "Ready: nothing on its shafts is working"
+		m["state"] = "waiting"
+
+
+func burner_text(b: Dictionary) -> String:
+	var net = _net_of.get(b["id"])
+	var t := "Burns 1 wood every %d s while a machine on its shafts is working." % int(BURN_TIME)
+	if net != null:
+		t += " Using %.1f of %.1f power." % [net["use"], net["gen"]]
+	return t
+
+
+## Machines that work without power (a woodcutter is a person with an axe).
+const NO_POWER := ["woodcutter"]
+
+
+func needs_power(e: Dictionary) -> bool:
+	return is_machine(e) and not (e["key"] in NO_POWER)
+
+
+## How fast a machine runs: 1 at full power, less when power is short, 0 with
+## none. (The old demo factory the tests use runs unpowered machines at 1.)
 func mult_of(e: Dictionary) -> float:
-	var net = _net_of.get(e["id"])
-	if net == null or net["mills"].is_empty():
+	if not needs_power(e):
 		return 1.0
-	return 1.0 + float(net["s"])
+	var net = _net_of.get(e["id"])
+	if net == null or float(net["gen"]) <= 0.0:
+		return 1.0 if free_build else 0.0
+	return float(net["s"])
+
+
+## The speed to show rates and times at (an unpowered machine shows its normal ones).
+func shown_speed(e: Dictionary) -> float:
+	var m := mult_of(e)
+	return m if m >= 0.02 else 1.0
+
+
+func power_need_text(e: Dictionary) -> String:
+	var net = _net_of.get(e["id"])
+	if net == null:
+		return "Needs power: run a drive shaft to it from a Wood Burner"
+	return "No power: the Wood Burner on its shaft needs wood" if net["mills"].is_empty() else "No power on its shaft"
 
 
 func power_text(e: Dictionary) -> String:
-	if not DRAW.has(e["key"]):
+	if not DRAW.has(e["key"]) or not needs_power(e):
 		return ""
 	var net = _net_of.get(e["id"])
 	if net == null:
-		return "Not on a drive shaft (runs at base speed)" if unlocked.has("shaft") else ""
-	if net["mills"].is_empty():
-		return "Its shaft has no Tide Mill"
-	var mlt := 1.0 + float(net["s"])
-	return ("Powered: %.1fx speed" % mlt) if net["s"] >= 0.99 else ("Power short: %.1fx speed" % mlt)
+		return "Needs power: a drive shaft from a Wood Burner or Tide Mill"
+	if float(net["gen"]) <= 0.0:
+		return "No power on its shaft (a Wood Burner needs wood)"
+	var sv := float(net["s"])
+	return "Powered" if sv >= 0.99 else ("Power short: %d%% speed" % int(round(sv * 100.0)))
 
 
 func mill_text(e: Dictionary) -> String:

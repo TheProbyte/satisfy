@@ -235,7 +235,7 @@ func _process(dt: float) -> void:
 		_t = 0.15
 		refresh(false)
 	else:
-		_prog = game.factory.progress(entry) if game.factory.is_machine(entry) else 0.0
+		_prog = game.factory.progress(entry) if game.factory.is_machine(entry) or game.factory.is_burner(entry) else 0.0
 		arrow.queue_redraw()
 
 
@@ -254,6 +254,9 @@ func refresh(force: bool) -> void:
 	take_all_btn.visible = mach
 	status_pill.visible = mach
 	remove_btn.visible = not (e["key"] in PL.KEEP)
+	if fac.is_burner(e):
+		_refresh_burner(e, force)
+		return
 	if not mach:
 		# the Tide Mill: what it makes and what's being used
 		hint.visible = true
@@ -352,6 +355,65 @@ func _refresh_picks(e: Dictionary, force: bool) -> void:
 		(pick_btns[k2] as Button).set_pressed_no_signal(k2 == cur)
 
 
+func _refresh_burner(e: Dictionary, force: bool) -> void:
+	var fac = game.factory
+	set_row.visible = false
+	pick_row.visible = false
+	flow.visible = true
+	status_pill.visible = true
+	take_all_btn.visible = true
+	power_row.visible = false
+	var st: String = fac.state_of(e)
+	var col: Color = game.STATE_COLS.get(st, Color("#b8c0c0"))
+	status.text = {"working": "Burning", "waiting": "Ready", "off": "Out of wood"}.get(st, "Ready")
+	status_dot.set_meta("col", col)
+	status_dot.queue_redraw()
+	if status_pill.get_meta("col", Color.BLACK) != col:
+		status_pill.set_meta("col", col)
+		var ps: StyleBoxFlat = game._soft(Color(col, 0.16), 11, 0)
+		ps.content_margin_left = 9
+		ps.content_margin_right = 10
+		ps.content_margin_top = 3
+		ps.content_margin_bottom = 3
+		status_pill.add_theme_stylebox_override("panel", ps)
+	if force or _layout_key != "burner":
+		_layout_key = "burner"
+		rebuilds += 1
+		for c in flow.get_children():
+			if not c.has_meta("arrow"):
+				flow.remove_child(c)
+				c.queue_free()
+		slots.clear()
+		var t := _tile("wood", COL_W, false)
+		t[0].pressed.connect(_fill.bind("wood"))
+		flow.add_child(t[5])
+		flow.move_child(t[5], 0)
+		slots["in:wood"] = t
+		var col2 := VBoxContainer.new()
+		col2.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var card := PanelContainer.new()
+		card.custom_minimum_size = Vector2(COL_W, TILE_H)
+		card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card.add_theme_stylebox_override("panel", game._soft(Color("#fff1d6"), 12, 0))
+		var l: Label = game._t("strong", "%d\nPOWER" % int(FX.BURNER_POWER))
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		card.add_child(l)
+		col2.add_child(card)
+		flow.add_child(col2)
+	var sl: Array = slots["in:wood"]
+	(sl[1] as Label).text = str(fac.in_count(e, "wood"))
+	(sl[2] as Label).text = "6/min" if st == "working" else ""
+	(sl[4] as Control).visible = int(game.inv.get("wood", 0)) > 0 and fac.accepts(e, "wood")
+	_prog = fac.progress(e)
+	_arrow_on = st == "working"
+	arrow.queue_redraw()
+	time_lbl.text = "%d s a log" % int(FX.BURN_TIME)
+	hint.text = fac.status_of(e) + ". " + fac.burner_text(e) if st != "working" else fac.burner_text(e)
+	hint.visible = true
+	take_all_btn.disabled = fac.in_count(e, "wood") <= 0
+
+
 func _rate(per_min: float) -> String:
 	if absf(per_min - roundf(per_min)) < 0.05:
 		return "%d/min" % int(roundf(per_min))
@@ -361,7 +423,7 @@ func _rate(per_min: float) -> String:
 ## Seconds per item at the current speed, under the arrow.
 func _time_text(e: Dictionary) -> String:
 	var fac = game.factory
-	var mult: float = fac.mult_of(e)
+	var mult: float = fac.shown_speed(e)
 	match e["key"]:
 		"miner":
 			var nd = fac.node_under(e)

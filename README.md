@@ -9,7 +9,28 @@ more so at high tide. The tide only ever helps, it never floods your builds.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.26 (portrait, and PC)
+## Current build: v0.27 (portrait, and PC)
+
+**Power matters.** Like Satisfactory, machines need power now, and you get going by hand first.
+- **Dig by hand:** tap an ore node, then tap it again to dig 2 (3 from a rich node); keep tapping
+  to dig more. Slow, but it's how you start.
+- **Wood Burner** (Power drawer, from the start): burns wood for 4 power. Give it wood from its
+  panel or by conveyor; it only burns while something on its shafts is working, so a backed-up line
+  doesn't eat your wood.
+- **Drive shafts and gearboxes from the start**, costing wood. Drag a shaft from the burner's brass
+  knob to a machine's.
+- **Machines need power:** drills, kilns, presses, sawmills, assemblers and foundries stop without
+  it ("Needs power"), and slow down when power is short. The Woodcutter's Hut works by hand.
+  Powered machines run at their normal speed (the old "up to 2x" is gone).
+- **Pump Drills cost 3 iron ingots**, so the start is: a Burner and a Kiln on a shaft, dig ironsand
+  by hand, smelt it, then build drills. The Landfall card tells you the next step.
+- **The Tide Mill** (after Harbor) is the big upgrade: free power from the tide, no wood. At low
+  tide it still makes 60%, enough to run a normal line at full speed.
+- **Your existing island:** a card explains the change once, and you get wood and stone for two
+  Wood Burners.
+- Tapping a machine always opens it, even with a drive shaft running into it.
+
+## v0.26 (portrait, and PC)
 
 **The check ends build mode.** Tapping ✓ builds the thing and puts you back in normal mode, so your
 next tap selects things again. That goes for buildings, conveyors and drive shafts. To carry on a

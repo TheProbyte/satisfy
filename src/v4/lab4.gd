@@ -113,7 +113,7 @@ func _ready() -> void:
 	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "paneltest", "drawshot", "moveshot", "rotshot", "buildshot", "starter", "desktoptest"]:
 		if _args.has(f):
 			starter = true
-	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest") or _args.has("junctiontest") or _args.has("undotest") or _args.has("overviewtest") or _args.has("foundrytest") or _args.has("soundtest") or _args.has("ordertest")
+	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest") or _args.has("junctiontest") or _args.has("undotest") or _args.has("overviewtest") or _args.has("foundrytest") or _args.has("soundtest") or _args.has("ordertest") or _args.has("powerruletest")
 	if _args.has("newislandtest"):
 		no_save = false
 		save_path = "user://test_island2.json"
@@ -247,6 +247,8 @@ func _ready() -> void:
 		ml.add_child(corner_mask)
 	if desktop:
 		_setup_desktop()
+	if _power_note:
+		_show_power_note.call_deferred()
 	_toast(save_note if save_note != "" else ("Right-drag to turn, scroll to zoom, WASD or middle-drag to move" if desktop else "Two fingers: twist to turn, pinch to zoom"))
 	get_tree().create_timer(1.0).timeout.connect(_render_icons)
 	get_tree().create_timer(20.0).timeout.connect(_boot_ok)
@@ -349,6 +351,8 @@ func _ready() -> void:
 		_sound_test()
 	if _args.has("ordertest"):
 		_order_test()
+	if _args.has("powerruletest"):
+		_power_rule_test()
 	if _args.has("desktoptest"):
 		_desktop_test()
 	if _args.has("powershot"):
@@ -2592,11 +2596,11 @@ func _icon_eye(ci: Control, c: Vector2, top: bool) -> void:
 ## ship them to unlock new buildings and recipes.
 const GOALS := [
 	{"name": "Landfall", "ship": {"iron_ingot": 15}, "unlocks": ["constructor", "sawmill", "foundation2"], "ores": ["ironsand"],
-		"hint": "Pump Drill on ironsand, a Stone Kiln, conveyors to the lighthouse", "say": "Press Works, Sawmill, Big Foundation"},
+		"hint": "A Wood Burner powers a Stone Kiln through a drive shaft; dig ironsand by hand, smelt it, then build Pump Drills", "say": "Press Works, Sawmill, Big Foundation"},
 	{"name": "Foothold", "ship": {"iron_plate": 20, "iron_rod": 10, "plank": 20}, "unlocks": ["recipe:wire", "recipe:bricks"], "ores": ["ironsand"],
 		"hint": "Press Works makes plates or rods (tap it to switch); the Sawmill makes planks", "say": "copper wire and bricks"},
-	{"name": "Harbor", "ship": {"wire": 30, "brick": 20, "iron_plate": 30}, "unlocks": ["tidemill", "shaft", "gearbox"], "ores": ["copper", "clay"],
-		"hint": "Copper ingots into the Press make wire; clay into the Kiln makes bricks", "say": "the Tide Mill, drive shafts and gearboxes"},
+	{"name": "Harbor", "ship": {"wire": 30, "brick": 20, "iron_plate": 30}, "unlocks": ["tidemill"], "ores": ["copper", "clay"],
+		"hint": "Copper ingots into the Press make wire; clay into the Kiln makes bricks", "say": "the Tide Mill: free power from the tide, no wood needed"},
 	{"name": "Lantern", "ship": {"iron_plate": 60, "wire": 60, "brick": 40, "plank": 40}, "unlocks": ["assembler", "foundry"], "ores": ["ironsand", "copper", "clay"],
 		"hint": "Put a Tide Mill on the shore and run drive shafts to your machines: powered, they work up to twice as fast", "say": "the Assembler and the Foundry"},
 	{"name": "Breakwater", "ship": {"frame": 20, "steel": 20}, "unlocks": ["flag"], "ores": ["ironsand", "stone"],
@@ -2680,6 +2684,51 @@ func skip_order() -> void:
 	_toast("Another boat, another order")
 	_goal_dirty = true
 	_refresh_goal()
+
+
+var _power_note := false     # a save from before machines needed power
+
+
+## Once, for an island built before machines needed power: what changed, and
+## the wood and stone for two Wood Burners.
+func _show_power_note() -> void:
+	var any := false
+	for e in placed:
+		any = any or factory.needs_power(e)
+	_power_note = false
+	if not any:
+		return
+	_add_inv("wood", 12)
+	_add_inv("stone", 12)
+	_show_unlocked({"name": "Machines need power now", "unlocks": ["burner"]})
+	if unlock_card != null:
+		unlock_card.get_child(0).get_child(0).get_child(0).text = "Machines need power now"
+		var note: Label = _t("small", "Drills, kilns and the rest stop without it. Build a Wood Burner, give it wood and run drive shafts to your machines (a Tide Mill needs no wood). Here's wood and stone for two burners.")
+		note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		note.custom_minimum_size = Vector2(260, 0)
+		unlock_card.get_child(0).add_child(note)
+		_unlock_t = 30.0
+
+
+## Landfall's hint is the next thing to do; the others say how.
+func _goal_hint(g: Dictionary) -> String:
+	if g.get("name", "") != "Landfall":
+		return g["hint"]
+	var bu = _first("burner")
+	var kl = _first("smelter")
+	if bu == null:
+		return "Build a Wood Burner (Power): it makes power from wood"
+	if kl == null:
+		return "Build a Stone Kiln (Process) near the Burner"
+	if not factory._net_of.has(kl["id"]):
+		return "Drag a Drive Shaft (Power) from the Burner's brass knob to the Kiln's"
+	if not factory.burner_fueled(bu):
+		return "Give the Burner wood: tap it, then its wood slot"
+	if _first("miner") == null:
+		if int(inv.get("iron_ingot", 0)) < 3:
+			return "Tap an ironsand node twice to dig some, then tap the Kiln and its input to put it in"
+		return "Build a Pump Drill on ironsand (Extract) and shaft it to the Burner too"
+	return "Conveyors from the Kiln's output to the lighthouse ship the ingots"
 
 
 func _goal_met(g: Dictionary) -> bool:
@@ -2859,7 +2908,7 @@ func _refresh_goal() -> void:
 				sk.button_down.connect(skip_order)   # on press: the card may be redrawn before release
 				goal_box.add_child(sk)
 		elif not met:
-			var h := _t("small", g["hint"])
+			var h := _t("small", _goal_hint(g))
 			h.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			h.custom_minimum_size = Vector2(176, 0)
 			goal_box.add_child(h)
@@ -3385,7 +3434,7 @@ const CATALOG := {
 	"extract": [["miner", "Pump Drill", 5], ["woodcutter", "Woodcutter", 4], ["", "Kelp Raft", 0]],
 	"process": [["smelter", "Stone Kiln", 10], ["sawmill", "Sawmill", 8], ["constructor", "Press Works", 20], ["assembler", "Assembler", 22], ["foundry", "Foundry", 24]],
 	"logistics": [["belt", "Conveyor", 1], ["foundation", "Foundation", 2], ["foundation2", "Big Foundation", 6], ["lamp", "Lamp Post", 2]],
-	"power": [["tidemill", "Tide Mill", 8], ["shaft", "Drive Shaft", 1], ["gearbox", "Gearbox", 2], ["", "Spring Tower", 0]],
+	"power": [["burner", "Wood Burner", 3], ["shaft", "Drive Shaft", 1], ["gearbox", "Gearbox", 2], ["tidemill", "Tide Mill", 8], ["", "Spring Tower", 0]],
 	"decor": [["tree", "Tree", 0], ["palm", "Palm", 0], ["bush", "Flower Bush", 0], ["rock", "Boulder", 0], ["laundry", "Washing Line", 1], ["flag", "Flag", 1],
 		["bench", "Bench", 1], ["planter", "Planter", 1], ["bunting", "Bunting", 2], ["fountain", "Fountain", 4]],
 }
@@ -3475,6 +3524,7 @@ func _build_prop(key: String, parent: Node3D, v: int = -1) -> Dictionary:
 		"woodcutter": return P4.woodcutter(parent, Vector3.ZERO)
 		"tidemill": return P4.tidemill(parent, Vector3.ZERO)
 		"gearbox": return P4.gearbox(parent, Vector3.ZERO)
+		"burner": return P4.burner(parent, Vector3.ZERO)
 		"assembler": return P4.assembler(parent, Vector3.ZERO)
 		"foundry": return P4.foundry(parent, Vector3.ZERO)
 		"flag": return P4.flag(parent, Vector3.ZERO)
@@ -4091,7 +4141,7 @@ func _save_game() -> void:
 		return
 	_save_t = -1.0
 	var d := {"save": SAVE_VERSION, "map": IL.MAP_VERSION, "next_id": _next_id, "next_belt": _next_belt_id,
-		"inv": inv, "goal": goal_i, "tier": goal_i, "unlocked": factory.unlocked.keys(), "new": new_keys.keys(), "order": order_i, "order_skip": _order_skip,
+		"power": 2, "inv": inv, "goal": goal_i, "tier": goal_i, "unlocked": factory.unlocked.keys(), "new": new_keys.keys(), "order": order_i, "order_skip": _order_skip,
 		"cam": [target.x, target.z, yaw, dist, view], "time": time_i, "sky": weather_i,
 		"placed": [], "belts": [], "next_shaft": _next_shaft_id,
 		"shafts": shafts.map(func(sh): return {"id": sh["id"], "a": sh["a"], "b": sh["b"], "f": sh["flip"], "paid": sh.get("paid", {})})}
@@ -4166,6 +4216,7 @@ func _load_game_inner() -> bool:
 		for k in d["unlocked"]:
 			factory.unlocked[str(k)] = true
 	order_i = maxi(0, int(d.get("order", 0)))
+	_power_note = int(d.get("power", 0)) < 2
 	_order_skip = maxi(0, int(d.get("order_skip", 0)))
 	if typeof(d.get("new")) == TYPE_ARRAY:
 		for k in d["new"]:
@@ -4193,6 +4244,8 @@ func _load_game_inner() -> bool:
 			for it in pe["jb"]:
 				if ITEMS.has(str(it)):
 					factory.jstate(le)["buf"].append(str(it))
+		if le["key"] == "burner" and pe.has("min"):
+			factory.state(le)["in"] = _clean_cost(pe.get("min"))
 		if factory.is_machine(le) and (pe.has("min") or pe.has("mout")):
 			var ms: Dictionary = factory.state(le)
 			if ITEMS.has(str(pe.get("ml", ""))):
@@ -4945,7 +4998,7 @@ func _close_belt_bar() -> void:
 # --- selection bubble: tap something, act on it right where it is ----------
 const NAMES := {"miner": "Pump Drill", "harvester": "Kelp Raft", "smelter": "Stone Kiln", "constructor": "Press Works",
 	"lamp": "Lamp Post", "laundry": "Washing Line", "foundation": "Foundation", "foundation2": "Big Foundation",
-	"hub": "Lighthouse", "crate": "Supply Crate", "woodcutter": "Woodcutter's Hut", "sawmill": "Sawmill", "tidemill": "Tide Mill", "gearbox": "Gearbox", "splitter": "Splitter", "merger": "Merger", "assembler": "Assembler", "foundry": "Foundry", "flag": "Flag", "bench": "Bench", "planter": "Planter", "bunting": "Bunting", "fountain": "Fountain", "tree": "Tree", "palm": "Palm", "bush": "Flower Bush", "rock": "Boulder"}
+	"hub": "Lighthouse", "crate": "Supply Crate", "woodcutter": "Woodcutter's Hut", "sawmill": "Sawmill", "tidemill": "Tide Mill", "gearbox": "Gearbox", "splitter": "Splitter", "merger": "Merger", "burner": "Wood Burner", "assembler": "Assembler", "foundry": "Foundry", "flag": "Flag", "bench": "Bench", "planter": "Planter", "bunting": "Bunting", "fountain": "Fountain", "tree": "Tree", "palm": "Palm", "bush": "Flower Bush", "rock": "Boulder"}
 var sel = null             # {kind: nature|building|belt|node, obj, at: Vector3}
 var bubble: PanelContainer
 var bubble_tail: Control
@@ -5095,12 +5148,13 @@ func _icon_move(ci: Control, c: Vector2, r: float) -> void:
 
 
 func _tap_select(screen: Vector2) -> void:
-	var sh0 = _shaft_at(screen)
+	# a building under the finger wins over a drive shaft running over or into it
+	var e = _placed_at(screen)
+	var sh0 = _shaft_at(screen) if e == null or e["key"] in PL.NATURE else null
 	if sh0 != null:
 		var hp := _screen_to_ground(screen)
 		_select("shaft", sh0, Vector3(hp.x, (sh0["pts"][0] as Vector3).y + 0.15, hp.z))
 		return
-	var e = _placed_at(screen)
 	if e != null:
 		if e["key"] in PL.NATURE:
 			if sel != null and sel["obj"] == e:
@@ -5108,7 +5162,7 @@ func _tap_select(screen: Vector2) -> void:
 				_deselect()
 				return
 			_select("nature", e, Vector3(e["pos"].x, e["y"] + NATURE_SHAPE[e["key"]][0] * 0.85, e["pos"].y))
-		elif factory.is_machine(e) or e["key"] == "tidemill":
+		elif factory.is_machine(e) or e["key"] in ["tidemill", "burner"]:
 			machine_ui.open(e)   # machines: straight to their panel
 		else:
 			var f: Array = PL.FOOT[e["key"]]
@@ -5121,6 +5175,9 @@ func _tap_select(screen: Vector2) -> void:
 		return
 	var nd = _node_at(screen)
 	if nd != null:
+		if sel != null and sel["kind"] == "node" and sel["obj"] == nd:
+			dig(nd)   # tapping the selected node again digs a little ore by hand
+			return
 		_select("node", nd, Vector3(nd["pos"].x, gy(nd["pos"].x, nd["pos"].y) + 0.45, nd["pos"].y))
 		return
 	_deselect()
@@ -5206,7 +5263,8 @@ func _select_text() -> void:
 			for e in placed:
 				if e["key"] == "miner" and (e["pos"] as Vector2).distance_to(obj["pos"]) < 0.3:
 					drilled = true
-			bubble_sub.text = "Being drilled" if drilled else "Put a Pump Drill on it (gives %s)" % ITEMS[FX.NODE_ITEM[obj["type"]]][0].to_lower()
+			var it_nm: String = ITEMS[FX.NODE_ITEM[obj["type"]]][0].to_lower()
+			bubble_sub.text = "Being drilled" if drilled else "Tap again to dig %d %s by hand, or put a Pump Drill on it" % [3 if obj["rich"] else 2, it_nm]
 
 
 # --- one thing open at a time ---------------------------------------------------------
@@ -5324,7 +5382,7 @@ func _fill_info() -> void:
 			else:
 				r1.add_child(_t("body", ("Rich " if nd["rich"] else "") + IL.NODE_NAMES[nd["type"]].to_lower() + "  ->"))
 				_items_row(r1, {FX.NODE_ITEM[nd["type"]]: 1})
-				r1.add_child(_t("small", "every %.1f s" % ((FX.RICH_TIME if nd["rich"] else FX.DRILL_TIME) / factory.mult_of(e))))
+				r1.add_child(_t("small", "every %.1f s" % ((FX.RICH_TIME if nd["rich"] else FX.DRILL_TIME) / factory.shown_speed(e))))
 			info_box.add_child(r1)
 		"woodcutter":
 			var r2 := _info_row()
@@ -5332,7 +5390,7 @@ func _fill_info() -> void:
 			r2.add_child(_t("body", "%d trees nearby  ->" % n))
 			_items_row(r2, {"wood": 1})
 			if n > 0:
-				r2.add_child(_t("small", "every %.1f s" % (FX.WOODCUT_TIME / minf(1.0, n / 4.0) / factory.mult_of(e))))
+				r2.add_child(_t("small", "every %.1f s" % (FX.WOODCUT_TIME / minf(1.0, n / 4.0) / factory.shown_speed(e))))
 			info_box.add_child(r2)
 		"tidemill":
 			info_box.add_child(_t("body", factory.mill_text(e)))
@@ -5348,7 +5406,7 @@ func _fill_info() -> void:
 				arrow.modulate.a = 1.0 if ri["ok"] else 0.45
 				row.add_child(arrow)
 				_items_row(row, rr["out"], not ri["ok"])
-				row.add_child(_t("small", ri["why"] if ri["why"] != "" else "%.1f s" % (float(rr["time"]) / factory.mult_of(e))))
+				row.add_child(_t("small", ri["why"] if ri["why"] != "" else "%.1f s" % (float(rr["time"]) / factory.shown_speed(e))))
 				if ri["active"]:
 					var hl := PanelContainer.new()
 					var hs := _soft(Color("#e6f4f0"), 10, 0)
@@ -5851,6 +5909,33 @@ func _start_placing(key: String) -> void:
 				placer.raw = best["pos"]
 				placer._update()
 	_arrow_t = 0.0
+
+
+var dug := 0                 # ore dug by hand (tests)
+
+
+## Dig a little ore out of a node by hand (2, or 3 from a rich one): slow, but
+## it's how you get going before there are drills.
+func dig(nd: Dictionary) -> void:
+	if _node_drilled(nd):
+		_toast("A Pump Drill is working this one")
+		return
+	var now := Time.get_ticks_msec()
+	if now - int(nd.get("dug_at", -1000)) < 220:
+		return
+	nd["dug_at"] = now
+	var item: String = FX.NODE_ITEM[nd["type"]]
+	var n := 3 if nd["rich"] else 2
+	_add_inv(item, n)
+	dug += n
+	var top := Vector3(nd["pos"].x, gy(nd["pos"].x, nd["pos"].y) + 0.35, nd["pos"].y)
+	var from := cam.unproject_position(top) if not cam.is_position_behind(top) else get_viewport().get_visible_rect().size * 0.5
+	_fly_items({item: n}, from)
+	_dust(top, 0.25)
+	if sound:
+		sound.play("rock", -2.0)
+	_buzz()
+	_changed()
 
 
 ## The nearest undrilled node: first ones the current shipment needs, then any.
@@ -7078,10 +7163,13 @@ func _econ_test() -> void:
 	var nd = _nearest_node("ironsand", hub["pos"])
 	placer.raw = (nd["pos"] as Vector2) + Vector2(0.4, 0.3)
 	placer._update()
+	res["drill_needs_ingots"] = placer.state == placer.BLOCKED and placer.block_why.begins_with("Needs") and placer.block_why.contains("iron ingot")
+	inv["iron_ingot"] = 3   # as if dug by hand and smelted
+	placer._update()
 	res["snaps_onto_node"] = placer.pos.distance_to(nd["pos"]) < 0.001 and placer.state != placer.BLOCKED
 	placer.confirm()
 	var drill = placed[placed.size() - 1]
-	res["drill_paid"] = drill["key"] == "miner" and int(inv.get("wood", 0)) == 6 and int(inv.get("stone", 0)) == 4
+	res["drill_paid"] = drill["key"] == "miner" and int(inv.get("wood", 0)) == 8 and int(inv.get("stone", 0)) == 6 and int(inv.get("iron_ingot", 0)) == 0
 	# a belt leaving the drill is never yellow because of the node it stands on
 	for e in placed.duplicate():
 		if e["key"] in PL.NATURE and (e["pos"] as Vector2).distance_to(drill["pos"]) < 4.0:
@@ -7094,8 +7182,8 @@ func _econ_test() -> void:
 		print("drill belt state=", belt_tool.state, " why=", belt_tool.why)
 	belt_tool._discard()
 	belt_tool.end()
-	inv["wood"] = 6
-	inv["stone"] = 4
+	inv["wood"] = 8
+	inv["stone"] = 6
 	inv.erase("fiber")
 	# one drill per node
 	_start_placing("miner")
@@ -7112,7 +7200,8 @@ func _econ_test() -> void:
 	# taking the drill down refunds it
 	machine_ui.open(drill)
 	await _press(machine_ui.remove_btn)
-	res["remove_refunds"] = not placed.has(drill) and int(inv.get("wood", 0)) == 12 and int(inv.get("stone", 0)) == 8
+	res["remove_refunds"] = not placed.has(drill) and int(inv.get("wood", 0)) == 12 and int(inv.get("stone", 0)) == 8 and int(inv.get("iron_ingot", 0)) == 3
+	inv.erase("iron_ingot")
 	# planting a tree then chopping it gives back exactly what it cost
 	var w0 := int(inv.get("wood", 0))
 	_start_placing("tree")
@@ -7133,6 +7222,7 @@ func _econ_test() -> void:
 	# every node has room for a drill with its output facing open ground
 	inv["wood"] = 999
 	inv["stone"] = 999
+	inv["iron_ingot"] = 999
 	var all_ok := true
 	for n2 in nodes:
 		var fits := false
@@ -7168,9 +7258,9 @@ func _opening_test(finish: bool = true) -> void:
 	var nd = _nearest_node("ironsand", hub["pos"])
 	# gather: chop trees and break rocks nearest the start until there's enough
 	var guard := 0
-	while (int(inv.get("wood", 0)) < 30 or int(inv.get("stone", 0)) < 14) and guard < 80:
+	while (int(inv.get("wood", 0)) < 50 or int(inv.get("stone", 0)) < 18) and guard < 120:
 		guard += 1
-		var want := "rock" if int(inv.get("stone", 0)) < 14 else "tree"
+		var want := "rock" if int(inv.get("stone", 0)) < 18 else "tree"
 		var best = null
 		for e in placed:
 			if e["key"] == want or (want == "tree" and e["key"] == "palm"):
@@ -7179,15 +7269,9 @@ func _opening_test(finish: bool = true) -> void:
 		if best == null:
 			break
 		_chop(best)
-	res["gathered"] = int(inv.get("wood", 0)) >= 30 and int(inv.get("stone", 0)) >= 14
-	# drill on the ironsand
-	_start_placing("miner")
-	placer.raw = nd["pos"]
-	placer._update()
-	placer.confirm()
-	var drill = placed[placed.size() - 1]
-	res["drill_built"] = drill["key"] == "miner"
-	# a kiln just east of it, its input facing the drill's output
+	res["gathered"] = int(inv.get("wood", 0)) >= 50 and int(inv.get("stone", 0)) >= 18
+	# a Wood Burner and a Kiln near the ironsand, joined by a (paid) drive shaft
+	var burner = _place_near("burner", (nd["pos"] as Vector2) + Vector2(-2.5, 3.0))
 	var kiln = null
 	var offs := []
 	for rr in [3.0, 4.0, 5.0]:
@@ -7195,13 +7279,37 @@ func _opening_test(finish: bool = true) -> void:
 			offs.append(Vector2.from_angle(k * TAU / 12.0) * rr)
 	for off in offs:
 		_start_placing("smelter")
-		placer.raw = (drill["pos"] as Vector2) + off
+		placer.raw = (nd["pos"] as Vector2) + off
 		placer._update()
 		if placer.state != placer.BLOCKED:
 			placer.confirm()
 			kiln = placed[placed.size() - 1]
 			break
 		placer.cancel()
+	var w_sh := int(inv.get("wood", 0))
+	var shafted: bool = burner != null and kiln != null and _shaft_paid(burner, kiln)
+	res["burner_kiln_shaft"] = shafted and int(inv.get("wood", 0)) < w_sh
+	# fuel it, dig ironsand by hand, smelt it: enough for the first drill
+	factory.fill_from_stores(burner, "wood")
+	var digs := 0
+	while int(inv.get("ironsand", 0)) < 4 and digs < 10:
+		nd["dug_at"] = -100000
+		dig(nd)
+		digs += 1
+	res["few_digs"] = digs <= 3
+	factory.fill_from_stores(kiln, "ironsand")
+	_ff(12.0)
+	factory.take_out(kiln)
+	res["smelted_by_hand"] = int(inv.get("iron_ingot", 0)) >= 3
+	print("OPENING %d digs, %d ingots" % [digs, int(inv.get("iron_ingot", 0))])
+	# the first drill, on the ironsand, on the burner's shaft
+	_start_placing("miner")
+	placer.raw = nd["pos"]
+	placer._update()
+	placer.confirm()
+	var drill = placed[placed.size() - 1]
+	res["drill_built"] = drill["key"] == "miner"
+	res["drill_powered"] = _shaft_paid(burner, drill)
 	res["kiln_built"] = kiln != null and kiln["key"] == "smelter"
 	if kiln != null:
 		_start_belt()
@@ -7222,9 +7330,10 @@ func _opening_test(finish: bool = true) -> void:
 			belt_tool._discard()
 		belt_tool.end()
 		res["belts_built"] = b1_ok and b2_ok
-		# wait for the ingots, then ship
+		# wait for the ingots (keeping the burner in wood, as a player would), then ship
 		var waited := 0.0
 		while int(inv.get("iron_ingot", 0)) < 15 and waited < 400.0:
+			_keep_burners_fed()
 			_ff(10.0)
 			waited += 10.0
 		res["fifteen_ingots"] = int(inv.get("iron_ingot", 0)) >= 15
@@ -7245,8 +7354,50 @@ func _opening_test(finish: bool = true) -> void:
 	get_tree().quit()
 
 
+## A paid drive shaft between two buildings (with the real shaft tool).
+func _shaft_paid(a: Dictionary, b: Dictionary) -> bool:
+	var n0 := shafts.size()
+	_start_shaft()
+	shaft_tool.draw_between(a, b)
+	if shaft_tool.state == 2:
+		shaft_tool.flip_corner()
+	if shaft_tool.state != 2:
+		shaft_tool.build()
+	shaft_tool.end()
+	factory.power_dirty = true
+	return shafts.size() == n0 + 1
+
+
+## Top up every Wood Burner from the stores (chopping a tree if there's no wood).
+func _keep_burners_fed() -> void:
+	for e in placed:
+		if e["key"] == "burner":
+			if int(inv.get("wood", 0)) < 4:
+				for t2 in placed:
+					if t2["key"] in ["tree", "palm"]:
+						_chop(t2)
+						break
+			factory.fill_from_stores(e, "wood")
+
+
+var _auto_power := false     # tests: every machine placed gets a burner and a shaft beside it
+
+
 ## Place something with the real placer (paying for it) at or around p.
 func _place_near(key: String, p: Vector2, rot_deg: float = 0.0) -> Variant:
+	var e = _place_near0(key, p, rot_deg)
+	if e != null and _auto_power and factory.needs_power(e):
+		if key == "miner":
+			pass
+		var bu = _place_near0("burner", (e["pos"] as Vector2) + Vector2(-1.5, 2.8))
+		if bu == null or not _shaft_paid(bu, e):
+			print("could not power ", key)
+		else:
+			factory.fill_from_stores(bu, "wood")
+	return e
+
+
+func _place_near0(key: String, p: Vector2, rot_deg: float = 0.0) -> Variant:
 	var cands := [p]
 	for rr in [1.5, 2.5, 3.5, 4.5]:
 		for k in range(12):
@@ -7297,6 +7448,7 @@ func _connect(from_e: Dictionary, to_e: Dictionary) -> bool:
 func _run_until(need: Dictionary, limit: float) -> float:
 	var waited := 0.0
 	while waited < limit:
+		_keep_burners_fed()
 		var done := true
 		for it in need:
 			done = done and int(inv.get(it, 0)) >= int(need[it])
@@ -7315,11 +7467,13 @@ func _harbor_test() -> void:
 	for i in range(5):
 		await get_tree().process_frame
 	var res := {}
-	inv["wood"] = 400
-	inv["stone"] = 300
+	inv["wood"] = 600
+	inv["stone"] = 400
+	_auto_power = true
 	var hub = _first("hub")
 	# Landfall: rich ironsand -> kiln -> lighthouse (and enough spare ingots to build with)
 	var n_iron = _nearest_node("ironsand", hub["pos"])
+	_add_inv("iron_ingot", 3)
 	var d1 = _place_near("miner", n_iron["pos"])
 	var k1 = _place_near("smelter", (n_iron["pos"] as Vector2) + Vector2(-3.5, 0.5))
 	res["iron_line"] = d1 != null and k1 != null and _connect(d1, k1) and _connect(k1, hub)
@@ -7338,6 +7492,7 @@ func _harbor_test() -> void:
 	for nd in nodes:
 		if nd["type"] == "ironsand" and not _node_drilled(nd) and (n_iron2 == null or (nd["pos"] as Vector2).distance_to(hub["pos"]) < (n_iron2["pos"] as Vector2).distance_to(hub["pos"])):
 			n_iron2 = nd
+	_add_inv("iron_ingot", 3)
 	var d2 = _place_near("miner", n_iron2["pos"])
 	var k2 = _place_near("smelter", (n_iron2["pos"] as Vector2) + Vector2(3.5, 0.5))
 	var p2 = _place_near("constructor", (n_iron2["pos"] as Vector2) + Vector2(7.0, 0.5))
@@ -7368,11 +7523,13 @@ func _harbor_test() -> void:
 	res["foothold"] = goal_i == 2 and factory.unlocked.has("recipe:wire") and factory.unlocked.has("recipe:bricks")
 	# Harbor: copper into wire, clay into bricks, and more plates
 	var n_cu = _nearest_node("copper", hub["pos"])
+	_add_inv("iron_ingot", 3)
 	var d3 = _place_near("miner", n_cu["pos"])
 	var k3 = _place_near("smelter", (n_cu["pos"] as Vector2) + Vector2(-3.5, 0.5))
 	var p3 = _place_near("constructor", (n_cu["pos"] as Vector2) + Vector2(-3.5, 4.0))
 	res["wire_line"] = d3 != null and k3 != null and p3 != null and _connect(d3, k3) and _connect(k3, p3) and _connect(p3, hub)
 	var n_clay = _nearest_node("clay", hub["pos"])
+	_add_inv("iron_ingot", 3)
 	var d4 = _place_near("miner", n_clay["pos"])
 	var k4 = _place_near("smelter", (n_clay["pos"] as Vector2) + Vector2(-3.5, 0.5))
 	res["brick_line"] = d4 != null and k4 != null and _connect(d4, k4) and _connect(k4, hub)
@@ -7488,13 +7645,18 @@ func _ui_test() -> void:
 	_open_drawer("extract")
 	await get_tree().process_frame
 	var card: Control = drawer_row.get_child(0)
-	var lbl: Label = card.get_meta("costs")[0][2]
+	var lbl: Label = null
+	var need_w := 0
+	for c in card.get_meta("costs"):
+		if c[0] == "wood":
+			lbl = c[2]
+			need_w = int(c[1])
 	inv["wood"] = 0
 	_refresh_stores()
-	var short_txt := lbl.text
+	var short_txt := lbl.text if lbl != null else ""
 	inv["wood"] = 99
 	_refresh_stores()
-	res["card_costs_live"] = short_txt.begins_with("0/") and lbl.text == "6"
+	res["card_costs_live"] = lbl != null and short_txt.begins_with("0/") and lbl.text == str(need_w)
 	_close_drawer()
 	# the gauge fills at the sea's real high water
 	water = 0.48
@@ -7869,6 +8031,135 @@ func _desktop_test() -> void:
 	get_tree().quit()
 
 
+## v0.27 (real rules): machines need power; a Wood Burner makes it from wood,
+## starts idle machines by itself, burns only while something works, stops
+## them when it runs out and starts them again when refuelled; the Woodcutter
+## needs none; ore can be dug by hand; at low tide a mill still runs a line at
+## full speed; the start is affordable from the first stores.
+func _power_rule_test() -> void:
+	for i in range(8):
+		await get_tree().process_frame
+	var res := {}
+	var hub = _first("hub")
+	res["start_affordable"] = int(FX.COSTS["burner"]["wood"]) + int(FX.COSTS["smelter"]["wood"]) + 2 <= int(FX.START_STORES["wood"])
+	res["shafts_from_start"] = factory.is_unlocked("shaft") and factory.is_unlocked("burner") and factory.cost_of_shaft(4.0).has("wood")
+	res["drill_costs_ingots"] = FX.COSTS["miner"].has("iron_ingot")
+	var o: Vector2 = (hub["pos"] as Vector2) + Vector2(2.0, 9.0)
+	for e in placed.duplicate():
+		if e["key"] in PL.NATURE and (e["pos"] as Vector2).distance_to(o) < 8.0:
+			_clear_nature(e, false)
+	# 1. a kiln with ironsand but no power doesn't run
+	var kl := _build_placed("smelter", o + Vector2(3.0, 0.0), 0.0, gy(o.x + 3.0, o.y), false)
+	var km: Dictionary = factory.state(kl)
+	km["in"]["ironsand"] = 6
+	for i in range(60):
+		factory.step(0.1)
+	res["unpowered_off"] = int(km["made"]) == 0 and factory.state_of(kl) == "off" and factory.status_of(kl).contains("power")
+	# 2. a burner on its shaft, but empty: still no power
+	var bu := _build_placed("burner", o, 0.0, gy(o.x, o.y), false)
+	_build_shaft(bu, kl, false)
+	factory.power_dirty = true
+	for i in range(30):
+		factory.step(0.1)
+	res["empty_burner_no_power"] = int(km["made"]) == 0 and factory.state_of(bu) == "off"
+	# 3. wood in: the kiln starts by itself (nothing was working to ask for power)
+	var bm: Dictionary = factory.state(bu)
+	bm["in"]["wood"] = 3
+	for i in range(45):
+		factory.step(0.1)
+	res["fueled_starts_it"] = int(km["made"]) >= 1 and factory.state_of(bu) == "working"
+	if _args.has("snaps"):
+		target = Vector3(o.x + 1.5, pad_y, o.y)
+		cur_target = target
+		dist = 9.0
+		for i in range(50):
+			await get_tree().process_frame
+		await _snap("burner_scene")
+		machine_ui.open(bu)
+		for i in range(10):
+			await get_tree().process_frame
+		await _snap("burner_panel")
+		machine_ui.close()
+	# 4. a backed-up kiln (full output) doesn't burn wood for nothing
+	for i in range(200):
+		factory.step(0.1)
+	var full: bool = factory.state_of(kl) == "full"
+	var w0 := int(bm["in"].get("wood", 0))
+	var b0 := float(bm.get("burn", 0.0))
+	for i in range(200):
+		factory.step(0.1)
+	res["no_waste_when_full"] = full and int(bm["in"].get("wood", 0)) == w0 and absf(float(bm.get("burn", 0.0)) - b0) < 0.01
+	# 5. out of wood, the kiln stops; a log more and it carries on
+	km["out"].clear()
+	var safety := 0
+	while factory.burner_fueled(bu) and safety < 3000:
+		km["in"]["ironsand"] = 6
+		km["out"].clear()
+		factory.step(0.1)
+		safety += 1
+	for i in range(10):
+		km["out"].clear()
+		factory.step(0.1)
+	var made_out := int(km["made"])
+	for i in range(40):
+		km["out"].clear()
+		factory.step(0.1)
+	res["stops_without_wood"] = int(km["made"]) == made_out and factory.state_of(kl) == "off"
+	bm["in"]["wood"] = 1
+	for i in range(40):
+		km["out"].clear()
+		factory.step(0.1)
+	res["refuel_restarts"] = int(km["made"]) > made_out
+	# 7. digging by hand: tap a free ironsand node twice; each more tap digs again
+	var nd = _nearest_free_node(o)
+	for n2 in nodes:
+		if n2["type"] == "ironsand" and not _node_drilled(n2) and (nd == null or o.distance_to(n2["pos"]) < o.distance_to(nd["pos"])):
+			nd = n2
+	var sand0 := int(inv.get("ironsand", 0))
+	var p3 := Vector3(nd["pos"].x, gy(nd["pos"].x, nd["pos"].y) + 0.1, nd["pos"].y)
+	await _tap_world(p3)
+	var sp := cam.unproject_position(p3)
+	for k in range(3):
+		await get_tree().create_timer(0.3).timeout
+		await _touch_ev(0, sp, true)
+		await _touch_ev(0, sp, false)
+	var per := 3 if nd["rich"] else 2
+	res["dig_by_hand"] = int(inv.get("ironsand", 0)) == sand0 + per * 3 and sel != null and sel["obj"] == nd
+	if not res["dig_by_hand"]:
+		print("dig: got ", int(inv.get("ironsand", 0)) - sand0, " per ", per, " sel ", sel["kind"] if sel != null else "none", " on_building ", _placed_at(sp) != null)
+	# 6. the Woodcutter's Hut needs no power
+	var wc := _build_placed("woodcutter", o + Vector2(4.0, 5.0), 0.0, gy(o.x + 4.0, o.y + 5.0), false)
+	res["woodcutter_free"] = not factory.needs_power(wc) and factory.mult_of(wc) == 1.0
+	res["three_taps_buy_a_drill"] = per * 2 >= int(FX.COSTS["miner"]["iron_ingot"])
+	# 8. at low tide a Tide Mill still runs a drill and a kiln at full speed
+	tide_pin = IL.LOW_WATER
+	water = IL.LOW_WATER
+	var spot = _shore_spot(o)
+	var full_low := false
+	if spot != null:
+		var mill := _build_placed("tidemill", spot[0], spot[1], gy(spot[0].x, spot[0].y), false)
+		var k2 := _build_placed("smelter", (spot[0] as Vector2) + PL._rot2(Vector2(-4.0, 0.0), spot[1]), spot[1], gy(spot[0].x, spot[0].y), false)
+		var d2 := _build_placed("miner", (spot[0] as Vector2) + PL._rot2(Vector2(-4.0, 3.0), spot[1]), spot[1], gy(spot[0].x, spot[0].y), false, {"product": "ironsand"})
+		_build_shaft(mill, k2, false)
+		_build_shaft(mill, d2, false)
+		factory.power_dirty = true
+		factory.state(k2)["in"]["ironsand"] = 6
+		for i in range(30):
+			factory.step(0.1)
+		var net = factory._net_of.get(k2["id"])
+		full_low = net != null and float(net["s"]) >= 0.99 and factory.mill_output() >= 3.0
+	res["low_tide_full_speed"] = full_low
+	# 9. the Landfall card says what to do next
+	goal_i = 0
+	var hint := _goal_hint(GOALS[0])
+	res["hint_next_step"] = hint != "" and hint != GOALS[0]["hint"]
+	var ok := true
+	for kk in res:
+		ok = ok and res[kk]
+	print("POWERRULETEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
 ## v0.23: after Beacon, boats order things and pay shells; the same order shows
 ## for the same number; another can be asked for; shells buy the new decor.
 func _order_test() -> void:
@@ -8085,9 +8376,11 @@ func _foundry_test() -> void:
 	var fo := _build_placed("foundry", o + Vector2(5.0, 5.0), 0.0, gy(o.x + 5.0, o.y + 5.0), false)
 	var mf: Dictionary = factory.state(fo)
 	mf["in"] = {"iron_ingot": 6, "stone": 3}
+	factory.free_build = false
 	for i in range(100):
 		factory.step(0.1)
 	res["foundry_needs_power"] = int(mf["made"]) == 0 and factory.state_of(fo) == "off" and factory.status_of(fo).contains("power")
+	factory.free_build = true
 	# a Tide Mill and a shaft: now it makes steel
 	var spot = _shore_spot(fo["pos"])
 	if spot != null:
@@ -8825,23 +9118,24 @@ func _power_test() -> void:
 		shaft_tool.build()
 	shaft_tool.end()
 	res["shafts_built"] = mill_shaft_ok and shafts.size() == 4
-	# high water: plenty of power, the shafted kilns go twice as fast as the lone one
+	# high water: plenty of power, the shafted kilns run at full speed (the demo factory's
+	# lone kiln runs unpowered at full speed too; on a real island it would stop)
 	tide_pin = IL.HIGH_WATER
 	await get_tree().process_frame
 	var hi := _kiln_bench(ks + [lone], 40.0)
 	print("POWER high tide made ", hi)
 	var r_on: float = factory.rate_per_min(ks[0]).get("iron_ingot", 0.0)
 	var r_off: float = factory.rate_per_min(lone).get("iron_ingot", 0.0)
-	res["rates_match_output"] = absf(r_on - hi[0] * 1.5) <= 4.0 and absf(r_off - hi[3] * 1.5) <= 4.0 and absf(r_on - 60.0) < 1.0 and absf(r_off - 30.0) < 1.0
-	res["powered_twice_as_fast"] = hi[0] >= hi[3] * 1.8 and hi[1] >= hi[3] * 1.8 and hi[2] >= hi[3] * 1.8
+	res["rates_match_output"] = absf(r_on - hi[0] * 1.5) <= 4.0 and absf(r_off - hi[3] * 1.5) <= 4.0 and absf(r_on - 30.0) < 1.0 and absf(r_off - 30.0) < 1.0
+	res["powered_full_speed"] = absi(hi[0] - hi[3]) <= 1 and absi(hi[1] - hi[3]) <= 1 and absi(hi[2] - hi[3]) <= 1
 	# low water: three kilns want more than the mill makes, so they slow together (never below base)
 	tide_pin = IL.LOW_WATER
 	await get_tree().process_frame
 	var lo := _kiln_bench(ks + [lone], 40.0)
 	print("POWER low tide made ", lo)
-	res["low_tide_slower"] = lo[0] < hi[0] and lo[0] > lo[3]
+	res["low_tide_slower"] = lo[0] < hi[0] and lo[0] > 0   # three kilns want 6, the mill makes 4.8 at low water
 	res["shared_evenly"] = absi(lo[0] - lo[1]) <= 1 and absi(lo[1] - lo[2]) <= 1
-	res["never_below_base"] = lo[3] >= hi[3] - 1 and lo[0] >= lo[3]
+	res["short_power_never_stops"] = lo[0] >= int(hi[0] * 0.6)
 	res["shafts_turn"] = float(shafts[0].get("s", 0.0)) > 0.3
 	tide_pin = -1.0
 	# moving a powered kiln keeps its shaft; taking it down takes its shaft down too
@@ -8905,7 +9199,7 @@ func _power_test() -> void:
 	res["remove_shaft"] = not shafts.has(last_sh)
 	# the bubble says what power a machine has
 	machine_ui.open(ks[0])
-	res["panel_power_line"] = machine_ui.power_lbl.text.contains("speed") and machine_ui.power_row.visible
+	res["panel_power_line"] = (machine_ui.power_lbl.text.begins_with("Powered") or machine_ui.power_lbl.text.begins_with("Power short")) and machine_ui.power_row.visible
 	machine_ui.close()
 	var ok := true
 	for k in res:
@@ -8977,6 +9271,10 @@ func _save_test(phase: String) -> void:
 		belt_tool.end()
 		var gbx := _build_placed("gearbox", (ki["pos"] as Vector2) + Vector2(0, 3.0), 0.0, ki["y"], false)
 		_build_shaft(gbx, ki, true, {"plank": 2})
+		var bu1 := _build_placed("burner", mspot + Vector2(-1.5, 2.5), 0.0, gy(mspot.x, mspot.y), false)
+		_build_shaft(bu1, mi, false)
+		_build_shaft(bu1, gbx, false)
+		factory.state(bu1)["in"]["wood"] = 10
 		var bush = _first("bush")
 		_move_placed(bush, (bush["pos"] as Vector2) + Vector2(0.5, 0.25), 0.7, bush["y"])
 		target = Vector3(12.5, pad_y, 20.5)
@@ -9079,11 +9377,13 @@ func _save_test(phase: String) -> void:
 		placer.cancel()
 	elif phase == "4":
 		var sm = _first("smelter")
-		res["old_save_loads"] = placed.size() == 4 and sm != null and int(inv.get("wood", 0)) == 17
+		# an island from before machines needed power: a note, and wood and stone for two burners
+		res["old_save_loads"] = placed.size() == 4 and sm != null and int(inv.get("wood", 0)) == 17 + 12
+		res["power_note_shown"] = unlock_card != null
 		res["old_goal_is_landfall"] = goal_i == 0
 		var w0 := int(inv.get("wood", 0))
 		_remove_placed(sm, false)
-		res["free_built_refunds_nothing"] = int(inv.get("wood", 0)) == w0 and int(inv.get("stone", 0)) == 5
+		res["free_built_refunds_nothing"] = int(inv.get("wood", 0)) == w0 and int(inv.get("stone", 0)) == 5 + 12
 	else:
 		res["bad_save_fresh_start"] = _first("hub") != null and _first("smelter") == null and placed.size() > 50
 	var ok := true

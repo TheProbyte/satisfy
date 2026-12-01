@@ -909,6 +909,28 @@ static func foundry(parent: Node3D, at: Vector3) -> Dictionary:
 	return r
 
 
+## The Wood Burner: a squat brick firebox with a glowing door and a chimney.
+static func burner(parent: Node3D, at: Vector3) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	var brick := Color("#b8583c")
+	k.box(Vector3(0.5, 0.0, 0.5), Vector3(0.92, 0.1, 0.92), STONE_D, STONEY, 0.03)
+	k.box(Vector3(0.55, 0.1, 0.5), Vector3(0.6, 0.48, 0.62), brick, STONEY, 0.05)
+	k.box(Vector3(0.55, 0.58, 0.5), Vector3(0.66, 0.06, 0.68), STONE_D, STONEY, 0.02)
+	k.cyl(Vector3(0.68, 0.64, 0.36), 0.08, 0.55, IRON, METAL, 0.07, 0.01, 10)
+	k.cyl(Vector3(0.68, 1.18, 0.36), 0.1, 0.04, IRON, METAL, -1.0, 0.01, 10)
+	# the door glows; a little pile of logs waits beside it
+	k.box(Vector3(0.24, 0.16, 0.5), Vector3(0.04, 0.26, 0.3), IRON, METAL, 0.01)
+	k.box(Vector3(0.235, 0.2, 0.5), Vector3(0.03, 0.16, 0.2), Color("#ff9a3c"), PLAIN, 0.01)
+	for i in range(3):
+		k.rod(Vector3(0.62 + i * 0.09, 0.05 + (i % 2) * 0.05, 0.86), Vector3(0.62 + i * 0.09, 0.05 + (i % 2) * 0.05, 0.96), 0.045, Color("#9a6a40"), PLANKS, 8)
+	k.commit(n)
+	r["lights"].append({"pos": at + Vector3(0.15, 0.3, 0.5), "col": Color("#ff8a3a"), "size": 1.1})
+	r["smoke"].append(at + Vector3(0.68, 1.25, 0.36))
+	return r
+
+
 ## A wooden bench (decor).
 static func bench(parent: Node3D, at: Vector3) -> Dictionary:
 	var n := _node(parent, at)

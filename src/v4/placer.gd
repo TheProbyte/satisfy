@@ -26,6 +26,7 @@ const FOOT := {
 	"sawmill": [Vector2(2, 2), Vector2(1, 1)],
 	"tidemill": [Vector2(2, 2), Vector2(1, 1)],
 	"gearbox": [Vector2(0.6, 0.6), Vector2(0.5, 0.5)],
+	"burner": [Vector2(1, 1), Vector2(0.5, 0.5)],
 	"assembler": [Vector2(2, 2), Vector2(1, 1)],
 	"foundry": [Vector2(2, 2), Vector2(1, 1)],
 	"flag": [Vector2(0.3, 0.3), Vector2(0.5, 0.5)],
@@ -46,6 +47,7 @@ const SOCKETS := {
 	"smelter": [Vector2(0.0, 1.0), 2],
 	"constructor": [Vector2(0.0, 1.0), 2],
 	"sawmill": [Vector2(0.0, 1.0), 2],
+	"burner": [Vector2(0.25, 0.5), 4],
 	"assembler": [Vector2(0.0, 1.0), 2],
 	"foundry": [Vector2(0.0, 1.0), 2],
 }
@@ -67,6 +69,7 @@ const PORTS := {
 		{"p": Vector2(0.7, -1.5), "d": Vector2(0, -1), "k": "in"}],
 	"woodcutter": [{"p": Vector2(0.5, -0.15), "d": Vector2(1, 0), "k": "out"}],
 	"sawmill": [{"p": Vector2(-1, 0.0), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(1, 0.3), "d": Vector2(1, 0), "k": "out"}],
+	"burner": [{"p": Vector2(-0.5, 0.0), "d": Vector2(-1, 0), "k": "in"}],
 	# two inputs side by side on the back, one output
 	"assembler": [{"p": Vector2(-1, -0.45), "d": Vector2(-1, 0), "k": "in"}, {"p": Vector2(-1, 0.45), "d": Vector2(-1, 0), "k": "in"},
 		{"p": Vector2(1, 0.25), "d": Vector2(1, 0), "k": "out"}],
