@@ -552,7 +552,7 @@ func _update() -> void:
 		var eats: Array = game.shipment_eats(cost)
 		if not eats.is_empty():
 			msg += ". %s needs that %s too" % [game.goal_name(), " and ".join(eats.map(func(it): return game.ITEMS[it][0].to_lower()))]
-	hint.text = msg
+	hint.text = game.say(msg)
 
 
 ## Pull the footprint flush against, or into line with, nearby objects.

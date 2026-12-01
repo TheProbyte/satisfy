@@ -9,7 +9,24 @@ more so at high tide. The tide only ever helps, it never floods your builds.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.23 (portrait)
+## Current build: v0.24 (portrait, and now PC)
+
+**Tidewater on a PC.** Every release now also has **tidewater-windows.exe** and
+**tidewater-linux.x86_64** (one file each) beside the APK. On a PC it opens as a landscape window
+and plays as a PC game:
+- **Layout:** the build bar and tool bars are centred and compact, the build drawer is card-width,
+  the machine panel is a card at the bottom right, and the Stores open as a column on the left;
+  extra width just shows more island. The UI never gets smaller than 1.25 screen pixels per unit.
+- **Mouse:** left-drag pans, the wheel zooms, right-drag turns the view, **middle-drag pans (even
+  while placing)**, and a short **right-click** cancels / closes / deselects.
+- **Keys:** **WASD** or arrows move, **Q / E** turn, **1-5** open the build drawers, **R** rotates
+  what you're placing, **Enter** builds it, **Esc** cancels or closes, **Delete** removes what's
+  selected, **Ctrl+Z** undoes, **Tab** opens the Stores, **F11** goes full screen.
+- Phone-only settings (Vibration, Corner fit) are hidden, hints say "click" rather than "tap", and
+  "Download" in Settings opens the release page.
+- The phone game is unchanged; a phone (and every test) stays in phone mode.
+
+## v0.23
 
 **Boat orders.** After the Beacon shipment the game keeps going: passing boats (The Puffin, Little
 Heron, Sea Biscuit...) ask for a couple of things you make, and pay in **shells**.

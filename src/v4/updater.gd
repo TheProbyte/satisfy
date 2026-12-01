@@ -113,8 +113,11 @@ func _fail(why: String) -> void:
 	changed.emit()
 
 
+const PAGE := "https://github.com/TheProbyte/satisfy/releases/tag/latest-apk"
+
+
 func download() -> void:
-	OS.shell_open(APK)
+	OS.shell_open(APK if OS.get_name() == "Android" else PAGE)
 
 
 ## One line for the Menu.

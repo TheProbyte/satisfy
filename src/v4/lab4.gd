@@ -107,8 +107,10 @@ func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		var kv: PackedStringArray = a.trim_prefix("--").split("=", true, 1)
 		_args[kv[0]] = kv[1] if kv.size() > 1 else "1"
+	# a PC build started normally plays as a PC game (tests and phones never do)
+	desktop = _args.has("desktop") or (OS.has_feature("pc") and _args.is_empty())
 	# tests and screenshots use the old demo factory and never touch the real save
-	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "paneltest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
+	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "paneltest", "drawshot", "moveshot", "rotshot", "buildshot", "starter", "desktoptest"]:
 		if _args.has(f):
 			starter = true
 	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest") or _args.has("junctiontest") or _args.has("undotest") or _args.has("overviewtest") or _args.has("foundrytest") or _args.has("soundtest") or _args.has("ordertest")
@@ -243,7 +245,9 @@ func _ready() -> void:
 		corner_mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		corner_mask.draw.connect(_draw_corner_mask)
 		ml.add_child(corner_mask)
-	_toast(save_note if save_note != "" else "Two fingers: twist to turn, pinch to zoom")
+	if desktop:
+		_setup_desktop()
+	_toast(save_note if save_note != "" else ("Right-drag to turn, scroll to zoom, WASD or middle-drag to move" if desktop else "Two fingers: twist to turn, pinch to zoom"))
 	get_tree().create_timer(1.0).timeout.connect(_render_icons)
 	get_tree().create_timer(20.0).timeout.connect(_boot_ok)
 	if _args.has("unlockall"):
@@ -345,6 +349,8 @@ func _ready() -> void:
 		_sound_test()
 	if _args.has("ordertest"):
 		_order_test()
+	if _args.has("desktoptest"):
+		_desktop_test()
 	if _args.has("powershot"):
 		_power_shot()
 	if _args.has("econtest"):
@@ -1018,6 +1024,8 @@ func _process(dt: float) -> void:
 	_update_life(dt)
 	_update_puffs(dt)
 	_update_place_arrow(dt)
+	if desktop and loaded:
+		_desktop_keys(dt)
 	_update_overview(dt)
 	if unlock_card != null:
 		_unlock_t -= dt
@@ -1422,6 +1430,8 @@ func _layout() -> void:
 		info_sheet.offset_bottom = -(bar_top + 8)
 	if machine_ui:
 		machine_ui.panel.offset_bottom = -(bar_top + 8)
+	if desktop:
+		_desktop_layout()
 	_refresh_undo()
 
 
@@ -1480,10 +1490,12 @@ func _bar_panel() -> Array:
 	bar.offset_top = -BAR_TOP
 	bar.offset_bottom = -EDGE
 	bar.add_theme_stylebox_override("panel", _corner_box(Color(1, 1, 1, 0.76), ["bl", "br"], 22.0, bar, func(m: float):
-		bar.offset_left = m
-		bar.offset_right = -m
 		bar.offset_bottom = -m
-		bar.offset_top = -(m + BAR_H), BAR_H, 8))
+		bar.offset_top = -(m + BAR_H)
+		if desktop and is_wide():
+			return   # on a wide screen the bar is centred and capped (_desktop_layout)
+		bar.offset_left = m
+		bar.offset_right = -m, BAR_H, 8))
 	bar.visible = false
 	ui.add_child(bar)
 	var row := HBoxContainer.new()
@@ -1646,6 +1658,199 @@ const TS := {
 var sound                    # sound.gd: the sea, gulls, effects
 var sfx_slider: HSlider
 var amb_slider: HSlider
+
+
+# ---------------------------------------------------------------------------
+# On a PC: a landscape window, a floor on how small the UI gets, bars and
+# panels that don't stretch across a wide screen, keys and mouse buttons.
+# ---------------------------------------------------------------------------
+var desktop := false
+var phone_only := []         # settings that only mean something on a phone
+var _rclick := Vector2(-1, -1)
+var _rmoved := 0.0
+const WIDE_BAR := 400.0
+const WIDE_CARD := 360.0
+
+
+func _setup_desktop() -> void:
+	var win := get_window()
+	if win.size.x < win.size.y and not _args.has("desktop"):
+		var scr := DisplayServer.screen_get_size()
+		win.size = Vector2i(mini(1600, int(scr.x * 0.85)), mini(900, int(scr.y * 0.85)))
+		win.position = (scr - win.size) / 2
+	win.size_changed.connect(_desktop_scale)
+	for c in phone_only:
+		(c as Control).visible = false
+	haptics = false
+	corner_r = 0.0          # a monitor's corners are square
+	corner_src = "manual"
+	_desktop_scale()
+	_apply_corners()
+
+
+## Never let the UI get smaller than 1.25 screen pixels per unit.
+func _desktop_scale() -> void:
+	var vs := Vector2(get_window().size)
+	var auto := minf(vs.x / 360.0, vs.y / 640.0)
+	get_tree().root.content_scale_factor = maxf(1.0, 1.25 / maxf(auto, 0.01))
+	_layout.call_deferred()
+
+
+func is_wide() -> bool:
+	if not desktop:
+		return false
+	var vs := get_viewport().get_visible_rect().size
+	return vs.x > vs.y * 1.15
+
+
+var _in_desktop_layout := false
+
+
+## Set a control's horizontal anchors and offsets, only if they change (changing
+## them fires resize signals that lay things out again).
+func _hbox(c: Control, a0: float, a1: float, o0: float, o1: float) -> void:
+	if c == null:
+		return
+	if c.anchor_left != a0:
+		c.anchor_left = a0
+	if c.anchor_right != a1:
+		c.anchor_right = a1
+	if absf(c.offset_left - o0) > 0.01:
+		c.offset_left = o0
+	if absf(c.offset_right - o1) > 0.01:
+		c.offset_right = o1
+
+
+func _desktop_layout() -> void:
+	if _in_desktop_layout:
+		return
+	_in_desktop_layout = true
+	var wide := is_wide()
+	var bars := [dock]
+	for tool in [placer, belt_tool, shaft_tool]:
+		if tool != null and tool.bar != null:
+			bars.append(tool.bar)
+	for b in bars:
+		if b == null:
+			continue
+		if wide:
+			var w := maxf(WIDE_BAR, (b as Control).get_combined_minimum_size().x + 24.0)
+			_hbox(b, 0.5, 0.5, -w * 0.5, w * 0.5)
+		else:
+			_hbox(b, 0.0, 1.0, EDGE, -EDGE)
+	if wide:
+		_hbox(drawer, 0.5, 0.5, -330.0, 330.0)
+	else:
+		_hbox(drawer, 0.0, 1.0, EDGE, -EDGE)
+	for pnl in [machine_ui.panel if machine_ui else null, info_sheet]:
+		if wide:
+			_hbox(pnl, 1.0, 1.0, -(WIDE_CARD + EDGE), -EDGE)
+		else:
+			_hbox(pnl, 0.0, 1.0, EDGE, -EDGE)
+	if stores_sheet:
+		if wide:
+			_hbox(stores_sheet, 0.0, 0.0, EDGE, EDGE + 420.0)
+		else:
+			_hbox(stores_sheet, 0.0, 1.0, EDGE, -EDGE)
+	_in_desktop_layout = false
+
+
+## PC wording for phone words in hints and toasts.
+func say(s: String) -> String:
+	if not desktop:
+		return s
+	return s.replace("Tap ", "Click ").replace("tap ", "click ").replace("Tap it", "Click it").replace("tap it", "click it") \
+		.replace("Lift your finger", "Let go").replace("lift your finger", "let go").replace("finger", "mouse").replace("Drag to slide, tap to jump", "Drag to slide, click to jump")
+
+
+## Esc (or a short right-click): cancel the tool, else close a panel, else deselect.
+func escape() -> void:
+	if placer != null and placer.active:
+		placer.cancel()
+	elif belt_tool != null and belt_tool.active:
+		if belt_tool.phase != "idle":
+			belt_tool._discard()
+		else:
+			belt_tool.end()
+	elif shaft_tool != null and shaft_tool.active:
+		shaft_tool.end()
+	elif machine_ui != null and machine_ui.is_open():
+		machine_ui.close()
+	elif drawer_open != "":
+		_close_drawer()
+	elif (menu_panel != null and menu_panel.visible) or (stores_sheet != null and stores_sheet.visible) or (info_sheet != null and info_sheet.visible) or unlock_card != null:
+		_close_overlays()
+	elif sel != null:
+		_deselect()
+
+
+## Keys and the extra mouse buttons (true if the event was used).
+func _desktop_input(ev: InputEvent) -> bool:
+	if ev is InputEventKey and ev.pressed and not ev.echo:
+		var k: int = ev.physical_keycode
+		if k == KEY_ESCAPE:
+			escape()
+			return true
+		if k == KEY_F11:
+			var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
+			return true
+		if k == KEY_Z and ev.ctrl_pressed:
+			undo()
+			return true
+		if k == KEY_TAB:
+			_toggle_stores()
+			return true
+		if placer != null and placer.active:
+			if k == KEY_R:
+				placer.rotate_step(1.0)
+				return true
+			if k == KEY_ENTER or k == KEY_KP_ENTER:
+				placer.confirm()
+				return true
+		if belt_tool != null and belt_tool.active and (k == KEY_ENTER or k == KEY_KP_ENTER):
+			belt_tool.build()
+			return true
+		if (k == KEY_DELETE or k == KEY_BACKSPACE) and sel != null and remove_btn.visible:
+			remove_btn.pressed.emit()
+			return true
+		var cats := ["extract", "process", "logistics", "power", "decor"]
+		if k >= KEY_1 and k <= KEY_5 and dock != null and dock.visible:
+			_on_dock(cats[k - KEY_1])
+			return true
+	if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_RIGHT:
+		if ev.pressed:
+			_rclick = ev.position
+			_rmoved = 0.0
+		elif _rmoved < 6.0 and _rclick.x >= 0.0:
+			escape()
+		return false
+	if ev is InputEventMouseMotion:
+		if ev.button_mask & MOUSE_BUTTON_MASK_RIGHT:
+			_rmoved += ev.relative.length()
+		if ev.button_mask & MOUSE_BUTTON_MASK_MIDDLE:
+			target += _pan_by(ev.relative)   # pans even while placing
+			return true
+	return false
+
+
+## WASD / arrows pan, Q and E turn (held keys, each frame).
+func _desktop_keys(dt: float) -> void:
+	var v := Vector2.ZERO
+	if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP):
+		v.y += 1.0
+	if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):
+		v.y -= 1.0
+	if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
+		v.x += 1.0
+	if Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT):
+		v.x -= 1.0
+	if v != Vector2.ZERO:
+		target += _pan_by(v.normalized() * 700.0 * dt)
+	if Input.is_physical_key_pressed(KEY_Q):
+		yaw += 1.6 * dt
+	if Input.is_physical_key_pressed(KEY_E):
+		yaw -= 1.6 * dt
 
 
 ## Text size (Settings): every label and button text is its base size times this.
@@ -1842,12 +2047,17 @@ func _build_ui() -> void:
 	var sep := HSeparator.new()
 	sep.add_theme_constant_override("separation", 6)
 	mv.add_child(sep)
-	mv.add_child(_t("head", "Corner fit"))
+	phone_only.append(sep)
+	var cf_head: Label = _t("head", "Corner fit")
+	phone_only.append(cf_head)
+	mv.add_child(cf_head)
 	corner_info = _t("small")
 	corner_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	corner_info.custom_minimum_size = Vector2(190, 0)
 	mv.add_child(corner_info)
+	phone_only.append(corner_info)
 	var crow := HBoxContainer.new()
+	phone_only.append(crow)
 	crow.add_theme_constant_override("separation", 6)
 	mv.add_child(crow)
 	corner_slider = HSlider.new()
@@ -1893,6 +2103,7 @@ func _build_ui() -> void:
 		if on:
 			_buzz(30))
 	mv.add_child(haptics_btn)
+	phone_only.append(haptics_btn)
 	text_btn = CheckButton.new()
 	text_btn.text = "Larger text"
 	text_btn.focus_mode = Control.FOCUS_NONE
@@ -3474,7 +3685,7 @@ func _update_card_costs(b: Control) -> void:
 
 
 func _toast(s: String) -> void:
-	toast.text = s
+	toast.text = say(s)
 	toast_t = 2.4
 
 
@@ -5829,6 +6040,8 @@ func _pan_by(screen_delta: Vector2) -> Vector3:
 func _unhandled_input(ev: InputEvent) -> void:
 	if not loaded:
 		return
+	if desktop and _desktop_input(ev):
+		return
 	var tool = _active_tool()
 	if ev is InputEventScreenTouch:
 		if ev.pressed:
@@ -7379,6 +7592,114 @@ func _panel_test() -> void:
 	for k in res:
 		ok = ok and res[k]
 	print("PANELTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+func _key(k: int, down: bool = true, ctrl: bool = false) -> void:
+	var e := InputEventKey.new()
+	e.physical_keycode = k
+	e.keycode = k
+	e.pressed = down
+	e.ctrl_pressed = ctrl
+	Input.parse_input_event(e)
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+
+## D1 (run at 1600x900 with --desktop): a wide layout with capped bars and a
+## side card, the phone-only settings hidden, a UI scale floor, and the keys
+## and mouse buttons (Esc, right-click, middle-drag, WASD, 1-5, R, Enter, Ctrl+Z).
+func _desktop_test() -> void:
+	for i in range(12):
+		await get_tree().process_frame
+	var res := {}
+	var vs := get_viewport().get_visible_rect().size
+	res["desktop_wide"] = desktop and is_wide()
+	res["phone_settings_hidden"] = not haptics_btn.visible and not corner_info.visible and not corner_slider.get_parent().visible
+	res["scale_floor"] = get_tree().root.content_scale_factor >= 1.0
+	var dr := dock.get_global_rect()
+	res["dock_capped"] = dr.size.x <= WIDE_BAR + 60.0 and absf(dr.get_center().x - vs.x * 0.5) < 2.0
+	await _snap("desktop_dock")
+	# the machine panel is a card at the right
+	var kl = _first("smelter")
+	machine_ui.open(kl)
+	for i in range(4):
+		await get_tree().process_frame
+	var pr: Rect2 = machine_ui.panel.get_global_rect()
+	res["panel_card_right"] = pr.size.x <= WIDE_CARD + 1.0 and pr.end.x >= vs.x - EDGE - 1.0
+	await _snap("desktop_panel")
+	await _key(KEY_ESCAPE)
+	await _key(KEY_ESCAPE, false)
+	res["esc_closes_panel"] = not machine_ui.is_open()
+	# 2 opens the Process drawer; Esc closes it
+	await _key(KEY_2)
+	await _key(KEY_2, false)
+	res["key_opens_drawer"] = drawer_open == "process"
+	await _snap("desktop_drawer")
+	await _key(KEY_ESCAPE)
+	await _key(KEY_ESCAPE, false)
+	res["esc_closes_drawer"] = drawer_open == ""
+	# a short right-click deselects
+	_select("building", kl, Vector3(kl["pos"].x, kl["y"] + 1.0, kl["pos"].y))
+	var c := vs * 0.5
+	var rb := InputEventMouseButton.new()
+	rb.button_index = MOUSE_BUTTON_RIGHT
+	rb.position = c
+	rb.pressed = true
+	Input.parse_input_event(rb)
+	await get_tree().process_frame
+	var rb2 := rb.duplicate()
+	rb2.pressed = false
+	Input.parse_input_event(rb2)
+	await get_tree().process_frame
+	res["right_click_deselects"] = sel == null
+	# middle-drag pans, even while placing
+	_start_placing("smelter")
+	var t0 := target
+	var mm := InputEventMouseMotion.new()
+	mm.position = c
+	mm.relative = Vector2(60, 0)
+	mm.button_mask = MOUSE_BUTTON_MASK_MIDDLE
+	Input.parse_input_event(mm)
+	await get_tree().process_frame
+	res["middle_drag_pans"] = target.distance_to(t0) > 0.2 and placer.active
+	# R turns the ghost; Enter builds it; Ctrl+Z takes it back
+	var r0: float = placer.rot
+	await _key(KEY_R)
+	await _key(KEY_R, false)
+	res["r_rotates"] = absf(placer.rot - r0) > 0.1
+	placer.raw = placer.find_free_near(Vector2(target.x, target.z))
+	placer._update()
+	var n0 := placed.size()
+	await _key(KEY_ENTER)
+	await _key(KEY_ENTER, false)
+	res["enter_builds"] = placed.size() == n0 + 1
+	await _key(KEY_Z, true, true)
+	await _key(KEY_Z, false, true)
+	res["ctrl_z_undoes"] = placed.size() == n0
+	await _key(KEY_ESCAPE)
+	await _key(KEY_ESCAPE, false)
+	res["esc_ends_placing"] = not placer.active
+	# W pans the view while held
+	var t1 := target
+	await _key(KEY_W)
+	for i in range(10):
+		await get_tree().process_frame
+	await _key(KEY_W, false)
+	res["w_pans"] = target.distance_to(t1) > 0.3
+	# PC wording
+	res["says_click"] = say("Tap it again to chop") == "Click it again to chop" and say("Lift your finger to check it") == "Let go to check it"
+	# a narrow window goes back to the phone layout
+	get_window().size = Vector2i(700, 900)
+	for i in range(8):
+		await get_tree().process_frame
+	var dr2 := dock.get_global_rect()
+	var vs2 := get_viewport().get_visible_rect().size
+	res["narrow_full_width"] = not is_wide() and dr2.size.x > vs2.x - 4.0 * EDGE
+	var ok := true
+	for kk in res:
+		ok = ok and res[kk]
+	print("DESKTOPTEST ", res, " ", "PASS" if ok else "FAIL")
 	get_tree().quit()
 
 

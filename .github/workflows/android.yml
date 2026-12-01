@@ -88,6 +88,14 @@ jobs:
           ls -la build
           test -s build/tidewater.apk
 
+      # the same game for PCs (one file each; the pack is inside)
+      - name: Export PC builds
+        run: |
+          ~/godot/godot --headless --export-release "Linux" build/tidewater-linux.x86_64
+          ~/godot/godot --headless --export-release "Windows Desktop" build/tidewater-windows.exe
+          ls -la build
+          test -s build/tidewater-linux.x86_64 && test -s build/tidewater-windows.exe
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
@@ -100,8 +108,8 @@ jobs:
         run: |
           short=$(git rev-parse --short HEAD)
           gh release delete latest-apk --cleanup-tag -y || true
-          gh release create latest-apk build/tidewater.apk \
+          gh release create latest-apk build/tidewater.apk build/tidewater-linux.x86_64 build/tidewater-windows.exe \
             --prerelease \
             --target "$GITHUB_SHA" \
             --title "Tidewater test build #${GITHUB_RUN_NUMBER} ($short)" \
-            --notes "Automatic build from \`${GITHUB_REF_NAME}\` @ ${short}. Download tidewater.apk on your phone and install it. build=${GITHUB_RUN_NUMBER} version=$(grep -oP 'config/version="\K[^"]+' project.godot)"
+            --notes "Automatic build from \`${GITHUB_REF_NAME}\` @ ${short}. Download tidewater.apk on your phone and install it (PC: tidewater-windows.exe or tidewater-linux.x86_64). build=${GITHUB_RUN_NUMBER} version=$(grep -oP 'config/version="\K[^"]+' project.godot)"

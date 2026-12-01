@@ -1217,7 +1217,7 @@ func _refresh_ui() -> void:
 	flip_btn.visible = phase == "edit" and options.size() > 1
 	build_btn.get_meta("icon").queue_redraw()
 	close_btn.get_meta("icon").queue_redraw()
-	hint.text = _hint_text()
+	hint.text = game.say(_hint_text())
 	overlay.queue_redraw()
 
 
