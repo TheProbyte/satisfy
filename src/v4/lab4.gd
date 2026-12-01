@@ -2856,7 +2856,7 @@ func _refresh_goal() -> void:
 			if not met:
 				var sk: Button = _menu_button("Ask for another", TEAL, Color("#eef3f1"))
 				sk.custom_minimum_size = Vector2(0, 30)
-				sk.pressed.connect(skip_order)
+				sk.button_down.connect(skip_order)   # on press: the card may be redrawn before release
 				goal_box.add_child(sk)
 		elif not met:
 			var h := _t("small", g["hint"])
@@ -4090,7 +4090,7 @@ func _save_game() -> void:
 		return
 	_save_t = -1.0
 	var d := {"save": SAVE_VERSION, "map": IL.MAP_VERSION, "next_id": _next_id, "next_belt": _next_belt_id,
-		"inv": inv, "goal": goal_i, "tier": goal_i, "unlocked": factory.unlocked.keys(), "new": new_keys.keys(), "order": order_i,
+		"inv": inv, "goal": goal_i, "tier": goal_i, "unlocked": factory.unlocked.keys(), "new": new_keys.keys(), "order": order_i, "order_skip": _order_skip,
 		"cam": [target.x, target.z, yaw, dist, view], "time": time_i, "sky": weather_i,
 		"placed": [], "belts": [], "next_shaft": _next_shaft_id,
 		"shafts": shafts.map(func(sh): return {"id": sh["id"], "a": sh["a"], "b": sh["b"], "f": sh["flip"], "paid": sh.get("paid", {})})}
@@ -4165,13 +4165,17 @@ func _load_game_inner() -> bool:
 		for k in d["unlocked"]:
 			factory.unlocked[str(k)] = true
 	order_i = maxi(0, int(d.get("order", 0)))
+	_order_skip = maxi(0, int(d.get("order_skip", 0)))
 	if typeof(d.get("new")) == TYPE_ARRAY:
 		for k in d["new"]:
 			if PL.FOOT.has(str(k)) or str(k) in ["belt", "shaft"]:
 				new_keys[str(k)] = true
+	var known: Array = d.get("unlocked", []) if typeof(d.get("unlocked")) == TYPE_ARRAY else []
 	for gi in range(clampi(int(d.get("tier", 0)), 0, GOALS.size())):
 		for k in GOALS[gi]["unlocks"]:
 			factory.unlocked[k] = true
+			if not known.is_empty() and not (k in known) and not str(k).begins_with("recipe:"):
+				new_keys[k] = true   # e.g. Lantern was shipped before it unlocked the Assembler
 	var n := 0
 	for pe in d["placed"]:
 		if typeof(pe) != TYPE_DICTIONARY or not PL.FOOT.has(str(pe.get("k", ""))):
@@ -4423,6 +4427,8 @@ func remember(act: Dictionary) -> void:
 
 ## A building about to be taken down: what it was and which belts were plugged in.
 func remember_unbuild(e: Dictionary) -> void:
+	if factory.is_junction(e):
+		return   # taking a junction down heals its belt; to branch again, drag a new one
 	var links := []
 	for bl in belts:
 		for k in ["la", "lb"]:
@@ -7896,10 +7902,23 @@ func _order_test() -> void:
 		res["order_takes_" + it] = int(inv.get(it, 0)) == 1
 	var o2 := current_order()
 	res["next_order_differs"] = o2 != o
-	# ask for another: a different order, nothing lost
+	# ask for another (a real tap on the card's button): a different order, nothing lost
 	var inv_sig := _stores_sig()
-	skip_order()
-	res["skip_changes_order"] = current_order() != o2 and _stores_sig() == inv_sig and order_i == 1
+	_refresh_goal()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var ask: Button = null
+	for b in goal_box.find_children("*", "Button", true, false):
+		if (b as Button).text == "Ask for another":
+			ask = b
+	var asked := ask != null
+	if asked:
+		# a press acts at once (the card is redrawn as things arrive, so it doesn't wait for release)
+		var ac := ask.get_global_rect().get_center()
+		await _touch_ev(0, ac, true)
+		await _touch_ev(0, ac, false)
+	res["skip_changes_order"] = asked and current_order() != o2 and _stores_sig() == inv_sig and order_i == 1
+	res["skip_saved"] = _order_skip == 1
 	# shells buy decor
 	inv["shells"] = 30
 	_start_placing("fountain")
@@ -8333,7 +8352,28 @@ func _undo_test() -> void:
 	belt_tool.end()
 	var cb = _belt_by_id(bid)
 	res["reroute_cancel_restores"] = cb != null and (cb["pts"] as Array).size() == (ob["pts"] as Array).size() and cb["lb"] != null and cb["la"]["id"] == dr["id"] and undo_stack.size() == stack_n and _stores_sig() == sig3
-	# 8. undo empties out, and the button goes
+	# 8. planting a tree, then undo: gone, and what it cost is back
+	var sig4 := _stores_sig()
+	inv["wood"] = int(inv.get("wood", 0)) + 0
+	_start_placing("tree")
+	placer.raw = placer.find_free_near(o + Vector2(-3.0, 3.0))
+	placer._update()
+	var nt := placed.size()
+	placer.confirm()
+	placer.cancel()
+	var planted: bool = placed.size() == nt + 1 and placed[placed.size() - 1]["key"] == "tree"
+	undo()
+	res["undo_plant"] = planted and placed.size() == nt and _stores_sig() == sig4
+	# 9. a splitter taken down from its bubble heals the belt and isn't put on the undo list
+	var spot9 := belt_spot(Vector2(_belt_point(bl, float(bl["len"]) * 0.5).x, _belt_point(bl, float(bl["len"]) * 0.5).z), 0.5)
+	var j9 = _cut_belt(spot9, "splitter") if spot9.has("c") else null
+	var n9 := undo_stack.size()
+	if j9 != null:
+		_select("building", j9, Vector3(j9["pos"].x, j9["y"] + 0.8, j9["pos"].y))
+		await get_tree().process_frame
+		await _press(remove_btn)
+	res["junction_removal_not_undoable"] = j9 != null and undo_stack.size() == n9 and not placed.has(j9) and bl["lb"] != null and bl["lb"]["id"] == kl["id"]
+	# 10. undo empties out, and the button goes
 	while not undo_stack.is_empty():
 		undo()
 	res["button_hides"] = not undo_btn.visible
