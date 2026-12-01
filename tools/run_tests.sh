@@ -9,7 +9,7 @@ DATA="${XDG_DATA_HOME:-$HOME/.local/share}/godot/app_userdata/Tidewater"
 #  locally under a virtual screen, not here)
 SUITES=${SUITES:-"--factorytest --econtest --openingtest --powertest --placetest --belttest --uitest
 --gesturetest --drawertest --settingstest --updatetest --skytest --edgetest
---junctiontest --undotest --overviewtest --foundrytest --soundtest --savetest=1 --savetest=2 --savetest=3 --savetest=4 --savetest=5 --savetest=6 --savetest=7"}
+--junctiontest --undotest --overviewtest --foundrytest --soundtest --ordertest --savetest=1 --savetest=2 --savetest=3 --savetest=4 --savetest=5 --savetest=6 --savetest=7"}
 fails=0
 for t in $SUITES; do
 	rm -f "$DATA/boot_state.txt"

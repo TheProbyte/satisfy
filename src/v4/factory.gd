@@ -37,6 +37,7 @@ const ITEMS := {
 	"motor": ["Motor", Color("#5f8fa8")],
 	"steel": ["Steel", Color("#7d879c")],
 	"glass": ["Glass", Color("#8fd3dc")],
+	"shells": ["Shells", Color("#f2c9b0")],
 }
 
 ## What each node gives a drill.
@@ -94,6 +95,11 @@ const COSTS := {
 	"assembler": {"iron_plate": 8, "brick": 6, "plank": 6},
 	"foundry": {"brick": 16, "iron_plate": 6, "stone": 10},
 	"flag": {"plank": 2, "fiber": 3},
+	# decor bought with shells from boat orders
+	"bench": {"shells": 6},
+	"planter": {"shells": 5},
+	"bunting": {"shells": 8},
+	"fountain": {"shells": 20},
 	"splitter": {"wood": 2, "stone": 1},
 	"merger": {"wood": 2, "stone": 1},
 }

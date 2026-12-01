@@ -111,7 +111,7 @@ func _ready() -> void:
 	for f in ["belttest", "placetest", "gesturetest", "drawertest", "naturetest", "factorytest", "powertest", "powershot", "paneltest", "drawshot", "moveshot", "rotshot", "buildshot", "starter"]:
 		if _args.has(f):
 			starter = true
-	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest") or _args.has("junctiontest") or _args.has("undotest") or _args.has("overviewtest") or _args.has("foundrytest") or _args.has("soundtest")
+	no_save = starter or _args.has("shot") or _args.has("loadshot") or _args.has("nosave") or _args.has("econtest") or _args.has("openingtest") or _args.has("openingshot") or _args.has("harbortest") or _args.has("updatetest") or _args.has("skytest") or _args.has("uitest") or _args.has("edgetest") or _args.has("junctiontest") or _args.has("undotest") or _args.has("overviewtest") or _args.has("foundrytest") or _args.has("soundtest") or _args.has("ordertest")
 	if _args.has("newislandtest"):
 		no_save = false
 		save_path = "user://test_island2.json"
@@ -343,6 +343,8 @@ func _ready() -> void:
 		_foundry_test()
 	if _args.has("soundtest"):
 		_sound_test()
+	if _args.has("ordertest"):
+		_order_test()
 	if _args.has("powershot"):
 		_power_shot()
 	if _args.has("econtest"):
@@ -2284,14 +2286,85 @@ const GOALS := [
 		"hint": "Put a Tide Mill on the shore and run drive shafts to your machines: powered, they work up to twice as fast", "say": "the Assembler and the Foundry"},
 	{"name": "Breakwater", "ship": {"frame": 20, "steel": 20}, "unlocks": ["flag"], "ores": ["ironsand", "stone"],
 		"hint": "The Assembler makes frames from plates and rods (belt one into each side). The Foundry makes steel from iron and stone, and only runs on power", "say": "flags to put up"},
-	{"name": "Beacon", "ship": {"motor": 20, "glass": 30, "steel": 40}, "unlocks": [], "ores": ["ironsand", "copper", "stone"],
-		"hint": "A motor is a frame and 4 copper wire in the Assembler; glass is stone fired in the Foundry", "say": "boat orders (next update)"},
+	{"name": "Beacon", "ship": {"motor": 20, "glass": 30, "steel": 40}, "unlocks": ["bench", "planter", "bunting", "fountain"], "ores": ["ironsand", "copper", "stone"],
+		"hint": "A motor is a frame and 4 copper wire in the Assembler; glass is stone fired in the Foundry", "say": "boat orders, and decor to buy with the shells they pay"},
 ]
 var goal_i := 0
 var goal_card: Control
 var goal_box: VBoxContainer
 var ship_btn: Button
 var boat_anim = null
+
+
+# ---------------------------------------------------------------------------
+# Boat orders: once every shipment is done, passing boats ask for things you
+# make and pay in shells; shells buy decor. Each order is the same every time
+# for its number (so a save shows the same one), and you can ask for another.
+# ---------------------------------------------------------------------------
+var order_i := 0
+var _order_skip := 0         # orders passed on (only changes which one shows)
+const BOATS := ["The Puffin", "Little Heron", "Sea Biscuit", "The Kittiwake", "Mussel Shoals", "Tern Again", "Saltwater Sue", "The Gannet"]
+## What each thing is worth to a boat, in shells per 10.
+const ORDER_VALUE := {"iron_plate": 2, "iron_rod": 2, "wire": 1, "brick": 2, "plank": 1, "iron_ingot": 1, "copper_ingot": 1,
+	"frame": 6, "steel": 5, "glass": 4, "motor": 12}
+
+
+func current_order() -> Dictionary:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7919 * (order_i + 1) + 104729 * _order_skip
+	var pool := []
+	for it in ORDER_VALUE:
+		var maker_ok := true
+		if it in ["frame", "motor"]:
+			maker_ok = factory.is_unlocked("assembler")
+		elif it in ["steel", "glass"]:
+			maker_ok = factory.is_unlocked("foundry")
+		elif it == "wire":
+			maker_ok = factory.unlocked.has("recipe:wire")
+		elif it == "brick":
+			maker_ok = factory.unlocked.has("recipe:bricks")
+		if maker_ok:
+			pool.append(it)
+	var want := {}
+	var kinds := 2 if order_i < 3 else 3
+	var grow := 1.0 + minf(order_i, 20) * 0.08
+	for k in range(kinds):
+		if pool.is_empty():
+			break
+		var it2: String = pool[rng.randi() % pool.size()]
+		pool.erase(it2)
+		var big := 8 if int(ORDER_VALUE[it2]) >= 5 else 20
+		want[it2] = int(round(rng.randi_range(big, big * 2) * grow / 5.0)) * 5
+	var reward := 0
+	for it3 in want:
+		reward += int(ceil(int(want[it3]) * int(ORDER_VALUE[it3]) / 10.0))
+	return {"name": BOATS[(order_i + _order_skip) % BOATS.size()], "ship": want, "reward": maxi(reward, 3)}
+
+
+func _ship_order() -> void:
+	var o := current_order()
+	if not _goal_met(o):
+		return
+	for it in o["ship"]:
+		inv[it] = int(inv[it]) - int(o["ship"][it])
+	_add_inv("shells", int(o["reward"]))
+	order_i += 1
+	_order_skip = 0
+	_toast("%s sails off happy: +%d shells" % [o["name"], o["reward"]])
+	_buzz(40)
+	_sail_boat()
+	if sound:
+		sound.play("horn", -2.0, 0.0)
+	_goal_dirty = true
+	_changed()
+
+
+## Pass on this order: another boat asks for something else.
+func skip_order() -> void:
+	_order_skip += 1
+	_toast("Another boat, another order")
+	_goal_dirty = true
+	_refresh_goal()
 
 
 func _goal_met(g: Dictionary) -> bool:
@@ -2303,6 +2376,7 @@ func _goal_met(g: Dictionary) -> bool:
 
 func _ship() -> void:
 	if goal_i >= GOALS.size():
+		_ship_order()
 		return
 	var g: Dictionary = GOALS[goal_i]
 	if not _goal_met(g):
@@ -2395,8 +2469,8 @@ func _refresh_goal() -> void:
 		goal_box.remove_child(c)
 		c.queue_free()
 	_goal_rows.clear()
-	if goal_collapsed and goal_i < GOALS.size():
-		var gc: Dictionary = GOALS[goal_i]
+	if goal_collapsed:
+		var gc: Dictionary = GOALS[goal_i] if goal_i < GOALS.size() else current_order()
 		var top := HBoxContainer.new()
 		top.add_theme_constant_override("separation", 6)
 		top.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2420,15 +2494,12 @@ func _refresh_goal() -> void:
 		_refresh_stores()
 		return
 	goal_card.custom_minimum_size = Vector2(196, 0)
-	if goal_i >= GOALS.size():
-		goal_box.add_child(_t("title", "All shipped for now!"))
-		goal_box.add_child(_t("small", "More arrives with the next update"))
-		ship_btn.visible = false
-	else:
-		var g: Dictionary = GOALS[goal_i]
+	if true:
+		var orders := goal_i >= GOALS.size()
+		var g: Dictionary = current_order() if orders else GOALS[goal_i]
 		var cap := HBoxContainer.new()
 		cap.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var capl := _t("caption", "NEXT SHIPMENT")
+		var capl := _t("caption", "BOAT ORDER" if orders else "NEXT SHIPMENT")
 		capl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		cap.add_child(capl)
 		cap.add_child(_chevron(true))
@@ -2460,7 +2531,19 @@ func _refresh_goal() -> void:
 				bar.draw_rect(Rect2(Vector2.ZERO, Vector2(bar.size.x * frac, bar.size.y)), Color("#5fb8ad")))
 			goal_box.add_child(bar)
 		var met := _goal_met(g)
-		if not met:
+		if orders:
+			var pay := HBoxContainer.new()
+			pay.add_theme_constant_override("separation", 6)
+			pay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			pay.add_child(_item_icon("shells", 16))
+			pay.add_child(_t("small", "Pays %d shells (buy decor with them)" % g["reward"]))
+			goal_box.add_child(pay)
+			if not met:
+				var sk: Button = _menu_button("Ask for another", TEAL, Color("#eef3f1"))
+				sk.custom_minimum_size = Vector2(0, 30)
+				sk.pressed.connect(skip_order)
+				goal_box.add_child(sk)
+		elif not met:
 			var h := _t("small", g["hint"])
 			h.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			h.custom_minimum_size = Vector2(176, 0)
@@ -2849,6 +2932,15 @@ func _draw_item(c: Control, item: String, s: float) -> void:
 	elif item == "plank":
 		c.draw_rect(Rect2(m - Vector2(r, r * 0.35), Vector2(r * 2.0, r * 0.7)), col)
 		c.draw_line(m + Vector2(-r * 0.8, 0), m + Vector2(r * 0.8, 0), col.darkened(0.2), maxf(1.0, r * 0.08))
+	elif item == "shells":
+		var fan := PackedVector2Array([m + Vector2(0, r * 0.75)])
+		for i in range(9):
+			var a := PI + i * PI / 8.0
+			fan.append(m + Vector2(cos(a) * r, sin(a) * r * 0.95 + r * 0.25))
+		c.draw_colored_polygon(fan, col)
+		for i2 in range(1, 5):
+			var a2 := PI + i2 * PI / 5.0
+			c.draw_line(m + Vector2(0, r * 0.7), m + Vector2(cos(a2) * r * 0.85, sin(a2) * r * 0.8 + r * 0.25), col.darkened(0.2), maxf(1.0, r * 0.09), true)
 	elif item == "steel":
 		c.draw_colored_polygon(PackedVector2Array([m + Vector2(-r, r * 0.45), m + Vector2(r, r * 0.45), m + Vector2(r * 0.65, -r * 0.4), m + Vector2(-r * 0.65, -r * 0.4)]), col)
 		c.draw_line(m + Vector2(-r * 0.5, -r * 0.1), m + Vector2(r * 0.5, -r * 0.1), col.lightened(0.35), maxf(1.0, r * 0.12))
@@ -2978,7 +3070,8 @@ const CATALOG := {
 	"process": [["smelter", "Stone Kiln", 10], ["sawmill", "Sawmill", 8], ["constructor", "Press Works", 20], ["assembler", "Assembler", 22], ["foundry", "Foundry", 24]],
 	"logistics": [["belt", "Conveyor", 1], ["foundation", "Foundation", 2], ["foundation2", "Big Foundation", 6], ["lamp", "Lamp Post", 2]],
 	"power": [["tidemill", "Tide Mill", 8], ["shaft", "Drive Shaft", 1], ["gearbox", "Gearbox", 2], ["", "Spring Tower", 0]],
-	"decor": [["tree", "Tree", 0], ["palm", "Palm", 0], ["bush", "Flower Bush", 0], ["rock", "Boulder", 0], ["laundry", "Washing Line", 1], ["flag", "Flag", 1]],
+	"decor": [["tree", "Tree", 0], ["palm", "Palm", 0], ["bush", "Flower Bush", 0], ["rock", "Boulder", 0], ["laundry", "Washing Line", 1], ["flag", "Flag", 1],
+		["bench", "Bench", 1], ["planter", "Planter", 1], ["bunting", "Bunting", 2], ["fountain", "Fountain", 4]],
 }
 
 
@@ -3069,6 +3162,10 @@ func _build_prop(key: String, parent: Node3D, v: int = -1) -> Dictionary:
 		"assembler": return P4.assembler(parent, Vector3.ZERO)
 		"foundry": return P4.foundry(parent, Vector3.ZERO)
 		"flag": return P4.flag(parent, Vector3.ZERO)
+		"bench": return P4.bench(parent, Vector3.ZERO)
+		"planter": return P4.planter(parent, Vector3.ZERO)
+		"bunting": return P4.bunting(parent, Vector3.ZERO)
+		"fountain": return P4.fountain(parent, Vector3.ZERO)
 		"splitter": return P4.junction(parent, Vector3.ZERO, false)
 		"merger": return P4.junction(parent, Vector3.ZERO, true)
 		"sawmill": return P4.sawmill(parent, Vector3.ZERO)
@@ -3678,7 +3775,7 @@ func _save_game() -> void:
 		return
 	_save_t = -1.0
 	var d := {"save": SAVE_VERSION, "map": IL.MAP_VERSION, "next_id": _next_id, "next_belt": _next_belt_id,
-		"inv": inv, "goal": goal_i, "tier": goal_i, "unlocked": factory.unlocked.keys(), "new": new_keys.keys(),
+		"inv": inv, "goal": goal_i, "tier": goal_i, "unlocked": factory.unlocked.keys(), "new": new_keys.keys(), "order": order_i,
 		"cam": [target.x, target.z, yaw, dist, view], "time": time_i, "sky": weather_i,
 		"placed": [], "belts": [], "next_shaft": _next_shaft_id,
 		"shafts": shafts.map(func(sh): return {"id": sh["id"], "a": sh["a"], "b": sh["b"], "f": sh["flip"], "paid": sh.get("paid", {})})}
@@ -3752,6 +3849,7 @@ func _load_game_inner() -> bool:
 	if typeof(d.get("unlocked")) == TYPE_ARRAY:
 		for k in d["unlocked"]:
 			factory.unlocked[str(k)] = true
+	order_i = maxi(0, int(d.get("order", 0)))
 	if typeof(d.get("new")) == TYPE_ARRAY:
 		for k in d["new"]:
 			if PL.FOOT.has(str(k)) or str(k) in ["belt", "shaft"]:
@@ -4525,7 +4623,7 @@ func _close_belt_bar() -> void:
 # --- selection bubble: tap something, act on it right where it is ----------
 const NAMES := {"miner": "Pump Drill", "harvester": "Kelp Raft", "smelter": "Stone Kiln", "constructor": "Press Works",
 	"lamp": "Lamp Post", "laundry": "Washing Line", "foundation": "Foundation", "foundation2": "Big Foundation",
-	"hub": "Lighthouse", "crate": "Supply Crate", "woodcutter": "Woodcutter's Hut", "sawmill": "Sawmill", "tidemill": "Tide Mill", "gearbox": "Gearbox", "splitter": "Splitter", "merger": "Merger", "assembler": "Assembler", "foundry": "Foundry", "flag": "Flag", "tree": "Tree", "palm": "Palm", "bush": "Flower Bush", "rock": "Boulder"}
+	"hub": "Lighthouse", "crate": "Supply Crate", "woodcutter": "Woodcutter's Hut", "sawmill": "Sawmill", "tidemill": "Tide Mill", "gearbox": "Gearbox", "splitter": "Splitter", "merger": "Merger", "assembler": "Assembler", "foundry": "Foundry", "flag": "Flag", "bench": "Bench", "planter": "Planter", "bunting": "Bunting", "fountain": "Fountain", "tree": "Tree", "palm": "Palm", "bush": "Flower Bush", "rock": "Boulder"}
 var sel = null             # {kind: nature|building|belt|node, obj, at: Vector3}
 var bubble: PanelContainer
 var bubble_tail: Control
@@ -7281,6 +7379,72 @@ func _panel_test() -> void:
 	for k in res:
 		ok = ok and res[k]
 	print("PANELTEST ", res, " ", "PASS" if ok else "FAIL")
+	get_tree().quit()
+
+
+## v0.23: after Beacon, boats order things and pay shells; the same order shows
+## for the same number; another can be asked for; shells buy the new decor.
+func _order_test() -> void:
+	for i in range(8):
+		await get_tree().process_frame
+	var res := {}
+	goal_i = 5
+	for it in GOALS[5]["ship"]:
+		inv[it] = int(GOALS[5]["ship"][it])
+	factory.unlocked["recipe:wire"] = true
+	factory.unlocked["recipe:bricks"] = true
+	for k in ["assembler", "foundry", "tidemill"]:
+		factory.unlocked[k] = true
+	_ship()
+	res["beacon_unlocks_decor"] = factory.is_unlocked("fountain") and factory.is_unlocked("bench")
+	var o := current_order()
+	res["order_has_items"] = goal_i == GOALS.size() and (o["ship"] as Dictionary).size() >= 2 and int(o["reward"]) > 0
+	res["same_order_again"] = current_order() == o
+	_refresh_goal()
+	await get_tree().process_frame
+	var shown := false
+	for l in goal_box.find_children("*", "Label", true, false):
+		if (l as Label).text == "BOAT ORDER":
+			shown = true
+	res["card_shows_order"] = shown
+	await _snap("order_card")
+	# fill it and ship: shells come in, the next order is a new one
+	for it in o["ship"]:
+		inv[it] = int(o["ship"][it]) + 1
+	var sh0 := int(inv.get("shells", 0))
+	_ship()
+	res["order_pays"] = int(inv.get("shells", 0)) == sh0 + int(o["reward"]) and order_i == 1
+	for it in o["ship"]:
+		res["order_takes_" + it] = int(inv.get(it, 0)) == 1
+	var o2 := current_order()
+	res["next_order_differs"] = o2 != o
+	# ask for another: a different order, nothing lost
+	var inv_sig := _stores_sig()
+	skip_order()
+	res["skip_changes_order"] = current_order() != o2 and _stores_sig() == inv_sig and order_i == 1
+	# shells buy decor
+	inv["shells"] = 30
+	_start_placing("fountain")
+	res["fountain_costs_shells"] = placer.cost.has("shells") or placer.block_why != ""
+	var hub = _first("hub")
+	placer.raw = placer.find_free_near((hub["pos"] as Vector2) + Vector2(4.0, 6.0))
+	placer._update()
+	placer.confirm()
+	placer.cancel()
+	res["bought_fountain"] = int(inv["shells"]) == 30 - int(FX.COSTS["fountain"]["shells"]) and _first("fountain") != null
+	target = Vector3(hub["pos"].x + 4.0, pad_y, hub["pos"].y + 6.0)
+	cur_target = target
+	dist = 12.0
+	for k2 in ["bench", "planter", "bunting"]:
+		var pp: Vector2 = placer.find_free_near((hub["pos"] as Vector2) + Vector2(4.0, 6.0))
+		_build_placed(k2, pp, 0.0, gy(pp.x, pp.y), false)
+	for i in range(40):
+		await get_tree().process_frame
+	await _snap("order_decor")
+	var ok := true
+	for kk in res:
+		ok = ok and res[kk]
+	print("ORDERTEST ", res, " ", "PASS" if ok else "FAIL")
 	get_tree().quit()
 
 

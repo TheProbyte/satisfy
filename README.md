@@ -9,7 +9,17 @@ more so at high tide. The tide only ever helps, it never floods your builds.
 
 No combat. You build, optimise, and expand.
 
-## Current build: v0.22 (portrait)
+## Current build: v0.23 (portrait)
+
+**Boat orders.** After the Beacon shipment the game keeps going: passing boats (The Puffin, Little
+Heron, Sea Biscuit...) ask for a couple of things you make, and pay in **shells**.
+- The goal card shows the boat, what it wants, and what it pays; ship it like a shipment.
+- Not keen on an order? **Ask for another** (nothing is lost). Orders grow a little as you go.
+- **Shells buy decor** in the Decor drawer: a **Bench**, a **Planter** of flowers, **Bunting**, and a
+  little stone **Fountain** (all unlocked by Beacon).
+- Orders are saved: the same order is waiting when you come back.
+
+## v0.22
 
 **Sound.** The island has a voice now, all of it soft:
 - **The sea** rolls in and out the whole time, and **gulls** call now and then.

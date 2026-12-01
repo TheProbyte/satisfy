@@ -909,6 +909,81 @@ static func foundry(parent: Node3D, at: Vector3) -> Dictionary:
 	return r
 
 
+## A wooden bench (decor).
+static func bench(parent: Node3D, at: Vector3) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	for lx in [0.12, 0.88]:
+		k.box(Vector3(lx, 0.0, 0.5), Vector3(0.06, 0.22, 0.3), WOOD_D, PLANKS, 0.01)
+	for i in range(3):
+		k.box(Vector3(0.5, 0.22, 0.4 + i * 0.1), Vector3(0.98, 0.03, 0.085), WOOD if i % 2 == 0 else Color("#c08a58"), PLANKS, 0.01)
+	k.box(Vector3(0.5, 0.42, 0.66), Vector3(0.98, 0.09, 0.03), WOOD, PLANKS, 0.01, Basis(Vector3.RIGHT, -0.2))
+	for lx2 in [0.12, 0.88]:
+		k.box(Vector3(lx2, 0.22, 0.67), Vector3(0.05, 0.28, 0.04), WOOD_D, PLANKS, 0.01)
+	k.commit(n)
+	return r
+
+
+## A planter box of flowers (decor).
+static func planter(parent: Node3D, at: Vector3) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	var c := Vector3(0.5, 0.0, 0.5)
+	k.box(c, Vector3(0.62, 0.26, 0.62), WOOD, PLANKS, 0.03)
+	k.box(c + Vector3(0, 0.26, 0), Vector3(0.66, 0.04, 0.66), WOOD_D, PLANKS, 0.01)
+	k.box(c + Vector3(0, 0.22, 0), Vector3(0.54, 0.06, 0.54), Color("#6b4a32"), PLAIN, 0.02)
+	var cols := [Color("#ff9ab8"), Color("#ffe27a"), Color("#ffffff"), Color("#c79bff"), Color("#ff9a5a")]
+	for i in range(9):
+		var a := i * 2.4
+		var rr := 0.06 + (i % 3) * 0.07
+		var p := c + Vector3(cos(a) * rr, 0.28, sin(a) * rr)
+		k.cyl(p, 0.012, 0.12 + (i % 2) * 0.05, LEAF, PLAIN, -1.0, 0.0, 5)
+		k.ball(p + Vector3(0, 0.15 + (i % 2) * 0.05, 0), 0.045, cols[i % cols.size()], PLAIN)
+	k.commit(n)
+	return r
+
+
+## Bunting: two poles and a string of little flags (decor).
+static func bunting(parent: Node3D, at: Vector3) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	for xx in [0.05, 1.95]:
+		k.cyl(Vector3(xx, 0, 0.5), 0.03, 0.95, WOOD_D, PLAIN, -1.0, 0.0, 8)
+		k.ball(Vector3(xx, 0.97, 0.5), 0.04, BRASS, BRASSY)
+	var line := []
+	for i in range(11):
+		var tt := i / 10.0
+		line.append(Vector3(lerpf(0.05, 1.95, tt), 0.9 - sin(tt * PI) * 0.12, 0.5))
+	k.tube(line, [0.006], CREAM, PLAIN, 5, false)
+	var cols := [Color("#ff9ab8"), TEAL, Color("#ffe27a"), Color("#8ab4ff"), Color("#ff9a5a")]
+	for i in range(9):
+		var tt2 := 0.1 + i * 0.1
+		var p := Vector3(lerpf(0.05, 1.95, tt2), 0.9 - sin(tt2 * PI) * 0.12, 0.5)
+		k.cone(p - Vector3(0, 0.13, 0), 0.06, 0.13, cols[i % cols.size()], PLAIN, 3)
+	k.commit(n)
+	return r
+
+
+## A little stone fountain (decor).
+static func fountain(parent: Node3D, at: Vector3) -> Dictionary:
+	var n := _node(parent, at)
+	var r := _rec(n)
+	var k := _kit()
+	var c := Vector3(1.0, 0.0, 1.0)
+	k.cyl(c, 0.68, 0.28, STONE, STONEY, -1.0, 0.04, 24)
+	k.cyl(c + Vector3(0, 0.22, 0), 0.6, 0.04, Color("#5fb8c8"), PLAIN, -1.0, 0.0, 24)
+	k.cyl(c, 0.12, 0.62, STONE_D, STONEY, 0.09, 0.02, 12)
+	k.cyl(c + Vector3(0, 0.6, 0), 0.3, 0.07, STONE, STONEY, -1.0, 0.02, 16)
+	k.cyl(c + Vector3(0, 0.64, 0), 0.26, 0.03, Color("#7fcbd8"), PLAIN, -1.0, 0.0, 16)
+	k.ball(c + Vector3(0, 0.78, 0), 0.07, Color("#a8e2ea"), PLAIN, Vector3(1, 1.6, 1))
+	k.commit(n)
+	r["steam"].append(at + c + Vector3(0, 0.85, 0))
+	return r
+
+
 ## A little flag on a pole, for decorating.
 static func flag(parent: Node3D, at: Vector3) -> Dictionary:
 	var n := _node(parent, at)

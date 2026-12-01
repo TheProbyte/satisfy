@@ -29,6 +29,10 @@ const FOOT := {
 	"assembler": [Vector2(2, 2), Vector2(1, 1)],
 	"foundry": [Vector2(2, 2), Vector2(1, 1)],
 	"flag": [Vector2(0.3, 0.3), Vector2(0.5, 0.5)],
+	"bench": [Vector2(1.0, 0.4), Vector2(0.5, 0.5)],
+	"planter": [Vector2(0.7, 0.7), Vector2(0.5, 0.5)],
+	"bunting": [Vector2(2.0, 0.3), Vector2(1.0, 0.5)],
+	"fountain": [Vector2(1.4, 1.4), Vector2(1.0, 1.0)],
 	"splitter": [Vector2(0.7, 0.7), Vector2(0.5, 0.5)],
 	"merger": [Vector2(0.7, 0.7), Vector2(0.5, 0.5)],
 }
