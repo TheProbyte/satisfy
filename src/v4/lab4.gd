@@ -6958,8 +6958,9 @@ func _ui_test() -> void:
 	_close_drawer()
 	for i in range(20):
 		await get_tree().process_frame
-	# a real tap folds the goal card (once), another unfolds it
-	var gc := goal_card.global_position + goal_card.size * 0.5
+	# a real tap on its heading folds the goal card (once), another unfolds it
+	# (a tap on an item's row marks where it comes from instead)
+	var gc := goal_card.global_position + Vector2(goal_card.size.x * 0.5, 14.0)
 	await _touch_ev(0, gc, true)
 	await _touch_ev(0, gc, false)
 	res["tap_folds_card"] = goal_collapsed
